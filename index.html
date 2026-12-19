@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b6e75" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LGS GRAFIS" />
+  <title>LGS GRAFIS — Payroll, Absensi GPS &amp; Orderan</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icons/logo-lgs.jpg" type="image/jpeg" />
+  <link rel="apple-touch-icon" href="./icons/logo-lgs.jpg" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="./css/styles.css?v=16" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+</head>
+<body>
+  <!-- Auth Screen (Login Username/Email & Password + Simpan Login) -->
+  <div id="authRoot" class="hidden"></div>
+
+  <div id="app" class="app-shell hidden">
+    <!-- Sidebar (Desktop & Drawer Mobile) -->
+    <aside id="sidebar" class="sidebar" aria-label="Navigasi Utama">
+      <div class="sidebar-brand">
+        <div class="brand-logo">
+          <img src="./icons/logo-lgs.jpg" onerror="this.src='./icons/logo-fallback.svg'" class="lgs-logo-circle" alt="Logo LGS GRAFIS" width="42" height="42" />
+          <div>
+            <div class="brand-name">LGS GRAFIS</div>
+            <div class="brand-sub">Payroll &amp; Absensi PWA</div>
+          </div>
+        </div>
+        <button id="btnCloseSidebar" class="icon-btn" title="Sembunyikan Menu" aria-label="Sembunyikan Menu">◀</button>
+      </div>
+
+      <!-- Role / Akun Aktif -->
+      <div class="role-card">
+        <div id="cloudUserBox" class="hidden">
+          <div class="role-label" id="cloudRoleBadge">☁️ SUPABASE CLOUD</div>
+          <div id="cloudUserName" style="font-weight:700;color:#fff;font-size:13.5px;">-</div>
+          <div id="cloudUserEmail" style="font-size:11px;color:#94a3b8;word-break:break-all;">-</div>
+        </div>
+        <div id="demoSwitcherBox">
+          <label class="role-label" for="activeUserSelect">Mode Demo / Pengguna Aktif</label>
+          <select id="activeUserSelect" class="role-select"></select>
+        </div>
+        <div id="activeUserMeta" class="role-meta"></div>
+      </div>
+
+      <nav id="sidebarNav" class="sidebar-nav"></nav>
+
+      <div class="sidebar-footer">
+        <button id="btnInstallPwa" class="btn btn-outline btn-sm btn-block hidden">
+          📲 Install Aplikasi PWA
+        </button>
+        <div class="row" style="gap:6px;">
+          <button id="btnSyncCloud" class="btn btn-outline btn-xs hidden" style="flex:1;">🔄 Sync</button>
+          <button id="btnLogout" class="btn btn-danger btn-xs" style="flex:1;">🚪 Keluar</button>
+        </div>
+        <div class="clock-widget">
+          <div id="liveClockTime" class="clock-time">--:--:--</div>
+          <div id="liveClockDate" class="clock-date">Memuat waktu...</div>
+        </div>
+      </div>
+    </aside>
+
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Main Area -->
+    <div class="main-wrapper">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btnOpenSidebar" class="icon-btn" title="Tampilkan / Sembunyikan Menu" aria-label="Tampilkan / Sembunyikan Menu">☰</button>
+          <div>
+            <h1 id="pageTitle" class="page-title">Dashboard</h1>
+            <p id="pageSubtitle" class="page-subtitle">Ringkasan operasional LGS GRAFIS</p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="onlineBadge" class="status-pill status-online">● Online</span>
+          <button id="btnQuickAbsen" class="btn btn-primary btn-sm">📸 Absen Cepat</button>
+        </div>
+      </header>
+
+      <main id="viewContainer" class="main-content" tabindex="-1"></main>
+
+      <!-- Bottom Nav khusus Mobile PWA -->
+      <nav id="mobileBottomNav" class="bottom-nav mobile-only" aria-label="Navigasi Cepat"></nav>
+    </div>
+  </div>
+
+  <!-- Modal Global -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modalCard">
+      <div class="modal-header">
+        <h3 id="modalTitle" class="modal-title">Detail</h3>
+        <button id="modalCloseBtn" class="icon-btn" aria-label="Tutup">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer hidden"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script>
+    // Tangkap event beforeinstallprompt SEBELUM modul JS selesai dimuat agar tidak terlewat
+    window.__lgsDeferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__lgsDeferredPrompt = e;
+      window.dispatchEvent(new CustomEvent('lgs-pwa-ready'));
+    });
+
+    if (window.location.protocol === 'file:') {
+      var ar = document.getElementById('authRoot');
+      ar.classList.remove('hidden');
+      ar.innerHTML =
+        '<div class="auth-page"><div class="auth-card">' +
+        '<h2 style="font-size:19px;font-weight:800;margin-bottom:8px;color:#0f172a;">⚠️ Jangan Buka Lewat Double-Click index.html</h2>' +
+        '<p style="font-size:13.5px;color:#475569;margin-bottom:14px;">Browser memblokir aplikasi JavaScript modern, <strong>GPS</strong>, dan <strong>Kamera Selfie</strong> jika dibuka lewat alamat <code>file:///...</code>.</p>' +
+        '<div class="alert alert-info" style="margin-bottom:14px;"><span>👉</span><div>Tutup tab ini, lalu <strong>klik 2x file <code>JALANKAN_APLIKASI.bat</code></strong> yang ada di folder <strong>LGS PAYROLL</strong>. Browser akan otomatis terbuka ke <strong>http://localhost:8080</strong>.</div></div>' +
+        '<p style="font-size:12px;color:#64748b;">Atau deploy folder ini ke Vercel / Netlify / Cloudflare Pages agar bisa langsung dibuka dari HP lewat HTTPS.</p>' +
+        '</div></div>';
+    }
+  </script>
+  <script type="module" src="./js/app.js?v=16"></script>
+</body>
+</html>

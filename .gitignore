@@ -1,0 +1,8 @@
+.vercel
+.DS_Store
+Thumbs.db
+*.log
+node_modules/
+JALANKAN_APLIKASI.bat
+DEPLOY_VERCEL.bat
+PUSH_GITHUB_VERCEL.bat

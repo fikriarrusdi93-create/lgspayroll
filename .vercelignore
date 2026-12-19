@@ -1,0 +1,6 @@
+supabase/
+JALANKAN_APLIKASI.bat
+DEPLOY_VERCEL.bat
+PUSH_GITHUB_VERCEL.bat
+README.md
+.git/
