@@ -339,17 +339,36 @@ function mapAttendanceFromRow(r) {
   };
 }
 
+export function isLiveOvertimeType(overtimeType) {
+  const t = String(overtimeType || '').toUpperCase();
+  return t === 'LIVE_SESI_1' || t === 'LIVE_SESI_2' || t === 'LIVE_SESI_3' || t === 'LIVE_HOURLY';
+}
+
 function mapOvertimeFromRow(r) {
+  const isLiveOt = isLiveOvertimeType(r.overtime_type) || String(r.mode || '').toUpperCase() === 'LIVE';
+  const hasRevenue = Number(r.shopee_revenue) > 0 || Number(r.tiktok_revenue) > 0;
   return {
     id: r.id,
     employeeId: r.employee_id,
     date: r.date,
-    mode: r.mode,
+    mode: isLiveOt ? 'LIVE' : r.mode,
+    division: r.division || '',
+    shiftId: r.shift_id || null,
     overtimeType: r.overtime_type,
     quantity: Number(r.quantity) || 0,
     unit: r.unit,
     rate: Number(r.rate) || 0,
     totalPay: Number(r.total_pay) || 0,
+    checkInTime: r.check_in_time || null,
+    checkOutTime: r.check_out_time || null,
+    checkInLoc: r.check_in_loc || null,
+    checkOutLoc: r.check_out_loc || null,
+    checkInPhoto: r.check_in_photo_path || null,
+    checkOutPhoto: r.check_out_photo_path || null,
+    liveRevenue:
+      (isLiveOt && r.check_out_time) || hasRevenue
+        ? { shopee: Number(r.shopee_revenue) || 0, tiktok: Number(r.tiktok_revenue) || 0 }
+        : null,
     note: r.note || '',
     status: r.status
   };
@@ -914,34 +933,136 @@ export async function completeAttendanceCheckOut({
 
 export async function createOvertimeRecord(payload) {
   assertWritable();
+  const nowIso = new Date().toISOString();
+  const hasCheckIn = Boolean(payload.checkInLoc || payload.photoDataUrl || payload.requireAttendance);
+
   if (cloudMode) {
     const sb = getSupabaseClient();
-    const { data, error } = await sb
-      .from('overtimes')
-      .insert({
-        employee_id: payload.employeeId,
-        date: payload.date,
-        mode: payload.mode,
-        overtime_type: payload.overtimeType,
-        quantity: payload.quantity,
-        unit: payload.unit,
-        rate: payload.rate,
-        total_pay: payload.totalPay,
-        note: payload.note,
-        status: payload.status
-      })
-      .select()
-      .single();
-    if (error) throw error;
+    let photoPath = null;
+    if (payload.photoDataUrl) {
+      photoPath = await uploadSelfieDataUrl(
+        payload.photoDataUrl,
+        currentAuthUid || payload.employeeId,
+        'lembur_masuk'
+      );
+    }
+
+    const row = {
+      employee_id: payload.employeeId,
+      date: payload.date,
+      mode: payload.mode,
+      division: payload.division || '',
+      shift_id: payload.shiftId || null,
+      overtime_type: payload.overtimeType,
+      quantity: payload.quantity,
+      unit: payload.unit,
+      rate: payload.rate,
+      total_pay: payload.totalPay,
+      check_in_time: hasCheckIn ? nowIso : null,
+      check_in_loc: payload.checkInLoc || null,
+      check_in_photo_path: photoPath,
+      note: payload.note || '',
+      status: payload.status
+    };
+
+    const { data, error } = await sb.from('overtimes').insert(row).select().single();
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      if (
+        msg.includes('column') ||
+        msg.includes('overtime_type') ||
+        error.code === 'PGRST204' ||
+        error.code === '42703' ||
+        error.code === '23514'
+      ) {
+        throw new Error(
+          'Kolom Absensi Lembur / Live Sesi 1-3 belum dipasang di Supabase. Jalankan file supabase/add_overtime_live_attendance.sql di SQL Editor Supabase terlebih dahulu.'
+        );
+      }
+      throw error;
+    }
     const mapped = mapOvertimeFromRow(data);
     state.overtimes.unshift(mapped);
     return mapped;
   }
 
-  const created = { id: uid('ot'), ...payload };
+  const created = {
+    id: uid('ot'),
+    employeeId: payload.employeeId,
+    date: payload.date,
+    mode: payload.mode,
+    division: payload.division || '',
+    shiftId: payload.shiftId || null,
+    overtimeType: payload.overtimeType,
+    quantity: payload.quantity,
+    unit: payload.unit,
+    rate: payload.rate,
+    totalPay: payload.totalPay,
+    checkInTime: hasCheckIn ? nowIso : null,
+    checkOutTime: null,
+    checkInLoc: payload.checkInLoc || null,
+    checkOutLoc: null,
+    checkInPhoto: payload.photoDataUrl || null,
+    checkOutPhoto: null,
+    liveRevenue: null,
+    note: payload.note || '',
+    status: payload.status
+  };
   state.overtimes.unshift(created);
   saveState();
   return created;
+}
+
+export async function completeOvertimeCheckOut({
+  overtime,
+  location,
+  photoDataUrl,
+  liveRevenue,
+  extraNote
+}) {
+  assertWritable();
+  const nowIso = new Date().toISOString();
+  const mergedNote = extraNote
+    ? overtime.note
+      ? `${overtime.note} | ${extraNote}`
+      : extraNote
+    : overtime.note || '';
+
+  if (cloudMode) {
+    const sb = getSupabaseClient();
+    const photoPath = await uploadSelfieDataUrl(
+      photoDataUrl,
+      currentAuthUid || overtime.employeeId,
+      'lembur_pulang'
+    );
+    const { data, error } = await sb
+      .from('overtimes')
+      .update({
+        check_out_time: nowIso,
+        check_out_loc: location,
+        check_out_photo_path: photoPath,
+        shopee_revenue: liveRevenue ? liveRevenue.shopee : 0,
+        tiktok_revenue: liveRevenue ? liveRevenue.tiktok : 0,
+        note: mergedNote,
+        updated_at: nowIso
+      })
+      .eq('id', overtime.id)
+      .select()
+      .single();
+    if (error) throw error;
+    const mapped = mapOvertimeFromRow(data);
+    const idx = state.overtimes.findIndex((o) => o.id === overtime.id);
+    if (idx >= 0) state.overtimes[idx] = mapped;
+    return mapped;
+  }
+
+  overtime.checkOutTime = nowIso;
+  overtime.checkOutLoc = location;
+  overtime.checkOutPhoto = photoDataUrl;
+  overtime.liveRevenue = liveRevenue || null;
+  overtime.note = mergedNote;
+  saveState();
+  return overtime;
 }
 
 export async function updateOvertimeStatus(id, status) {

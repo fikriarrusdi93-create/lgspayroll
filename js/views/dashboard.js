@@ -36,6 +36,18 @@ export function renderDashboard(container, ctx) {
       if (a.division === 'NAYLLA ID') omsetNaylla += sh + tt;
     }
   });
+  (state.overtimes || [])
+    .filter((o) => (o.date || '').startsWith(month) && o.liveRevenue)
+    .forEach((o) => {
+      const emp = getEmployeeById(o.employeeId);
+      const div = o.division || emp?.division || '';
+      const sh = Number(o.liveRevenue.shopee) || 0;
+      const tt = Number(o.liveRevenue.tiktok) || 0;
+      omsetShopee += sh;
+      omsetTiktok += tt;
+      if (div === 'LGS GRAFIS') omsetLgs += sh + tt;
+      if (div === 'NAYLLA ID') omsetNaylla += sh + tt;
+    });
   const totalOmsetLive = omsetShopee + omsetTiktok;
 
   // Payroll bulan ini

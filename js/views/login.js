@@ -4,19 +4,15 @@
  * - Mendukung Username atau Email + Password + Opsi "Simpan Login"
  */
 
-import { getSupabaseConfig, saveSupabaseConfig, isSupabaseConfigured } from '../config.js';
+import { isSupabaseConfigured } from '../config.js';
 import {
   getRememberPreference,
   getSavedLoginEmail,
-  signInWithEmail,
-  resetSupabaseClient
+  signInWithEmail
 } from '../supabaseClient.js';
 
 export function renderLoginScreen(container, { onSupabaseAuthenticated, onShowInstallGuide, toast }) {
-  let showConfig = !isSupabaseConfigured();
-
   function draw() {
-    const cfg = getSupabaseConfig();
     const configured = isSupabaseConfigured();
     const rememberChecked = getRememberPreference();
     const savedIdentifier = getSavedLoginEmail();
@@ -38,35 +34,8 @@ export function renderLoginScreen(container, { onSupabaseAuthenticated, onShowIn
             </span>
             <div class="row" style="gap:6px;">
               <button type="button" id="btnLoginInstallPwa" class="btn btn-secondary btn-xs">📲 Install Aplikasi</button>
-              <button type="button" id="btnToggleSbConfig" class="btn btn-secondary btn-xs">
-                ${showConfig ? '✕ Tutup' : '⚙️ Koneksi'}
-              </button>
             </div>
           </div>
-
-          ${
-            showConfig
-              ? `
-            <div class="card" style="background:#f3faf9;padding:14px;margin-bottom:16px;box-shadow:none;">
-              <div style="font-weight:700;font-size:13px;margin-bottom:8px;">⚙️ Koneksi Project Supabase</div>
-              <div class="stack" style="gap:10px;">
-                <div class="form-group">
-                  <label class="form-label">Project URL</label>
-                  <input type="url" id="sbUrlInput" class="form-control" value="${cfg.url}" placeholder="https://xxxxx.supabase.co" />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">Publishable / Anon Key</label>
-                  <input type="password" id="sbKeyInput" class="form-control" value="${cfg.publishableKey}" placeholder="sb_publishable_..." />
-                </div>
-                <div class="row">
-                  <button type="button" id="btnSaveSbConfig" class="btn btn-primary btn-sm">💾 Simpan Koneksi</button>
-                  ${cfg.source === 'browser' ? '<button type="button" id="btnClearSbConfig" class="btn btn-danger btn-xs">Hapus</button>' : ''}
-                </div>
-              </div>
-            </div>
-          `
-              : ''
-          }
 
           <form id="loginForm" class="stack" style="gap:14px;">
             <div class="form-group">
@@ -102,32 +71,6 @@ export function renderLoginScreen(container, { onSupabaseAuthenticated, onShowIn
 
     container.querySelector('#btnLoginInstallPwa')?.addEventListener('click', () => {
       if (onShowInstallGuide) onShowInstallGuide();
-    });
-
-    container.querySelector('#btnToggleSbConfig')?.addEventListener('click', () => {
-      showConfig = !showConfig;
-      draw();
-    });
-
-    container.querySelector('#btnSaveSbConfig')?.addEventListener('click', () => {
-      const url = container.querySelector('#sbUrlInput').value.trim();
-      const key = container.querySelector('#sbKeyInput').value.trim();
-      if (!url.startsWith('https://') || !key) {
-        toast('Masukkan Project URL (https://...) dan Publishable/Anon Key yang valid.', 'error');
-        return;
-      }
-      saveSupabaseConfig(url, key);
-      resetSupabaseClient();
-      showConfig = false;
-      toast('Koneksi Supabase berhasil disimpan!', 'success');
-      draw();
-    });
-
-    container.querySelector('#btnClearSbConfig')?.addEventListener('click', () => {
-      saveSupabaseConfig('', '');
-      resetSupabaseClient();
-      toast('Konfigurasi Supabase di browser dihapus.', 'warn');
-      draw();
     });
 
     container.querySelector('#btnTogglePwd')?.addEventListener('click', () => {

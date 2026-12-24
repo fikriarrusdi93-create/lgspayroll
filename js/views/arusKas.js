@@ -106,6 +106,60 @@ function buildUnifiedCashflowLedger(state, monthStr, { isEmployee, employeeId })
     }
   });
 
+  // 1b. OMSET LEMBUR LIVE SHOPEE & TIKTOK (Inputan Karyawan saat Absen Keluar Lembur Live)
+  (state.overtimes || []).forEach((o) => {
+    if (!o.date || !o.date.startsWith(monthStr)) return;
+    if (isEmployee && o.employeeId !== employeeId) return;
+    if (!o.liveRevenue) return;
+
+    const emp = getEmployeeById(o.employeeId);
+    const empName = emp ? emp.name : o.employeeId;
+    const sh = Number(o.liveRevenue.shopee) || 0;
+    const tt = Number(o.liveRevenue.tiktok) || 0;
+    const shiftLabel = o.shiftId ? `Lembur Sesi ${o.shiftId}` : 'Lembur Live';
+    const timeLabel = o.checkOutTime ? o.checkOutTime.slice(11, 16) : '';
+    const divLabel = o.division || emp?.division || 'LGS GRAFIS';
+
+    if (sh > 0) {
+      rows.push({
+        id: `ot_sh_${o.id}`,
+        date: o.date,
+        time: timeLabel,
+        entryType: 'IN',
+        sourceRole: 'EMPLOYEE',
+        sourceOrigin: 'ABSEN_LIVE',
+        sourceBadge: '👤 Karyawan • Omset Lembur Live',
+        category: 'Omset Live Shopee',
+        division: divLabel,
+        paymentMethod: 'EWALLET',
+        amount: sh,
+        actorName: empName,
+        description: `Shopee ${shiftLabel} ${divLabel}${o.note ? ` — ${o.note}` : ''}`,
+        status: 'APPROVED',
+        editable: false
+      });
+    }
+    if (tt > 0) {
+      rows.push({
+        id: `ot_tt_${o.id}`,
+        date: o.date,
+        time: timeLabel,
+        entryType: 'IN',
+        sourceRole: 'EMPLOYEE',
+        sourceOrigin: 'ABSEN_LIVE',
+        sourceBadge: '👤 Karyawan • Omset Lembur Live',
+        category: 'Omset Live TikTok',
+        division: divLabel,
+        paymentMethod: 'EWALLET',
+        amount: tt,
+        actorName: empName,
+        description: `TikTok ${shiftLabel} ${divLabel}${o.note ? ` — ${o.note}` : ''}`,
+        status: 'APPROVED',
+        editable: false
+      });
+    }
+  });
+
   // 2. INPUTAN KAS MANUAL KARYAWAN & ADMIN (Tabel cashflow_entries)
   (state.cashflowEntries || []).forEach((c) => {
     if (!c.date || !c.date.startsWith(monthStr)) return;

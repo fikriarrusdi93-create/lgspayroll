@@ -25,7 +25,7 @@ import { renderDashboard } from './views/dashboard.js';
 import { renderAbsensi, cleanupAbsensi } from './views/absensi.js';
 import { renderIzin } from './views/izin.js';
 import { renderKaryawan } from './views/karyawan.js';
-import { renderLembur } from './views/lembur.js';
+import { renderLembur, cleanupLembur } from './views/lembur.js';
 import { renderPinjaman } from './views/pinjaman.js';
 import { renderPayrollView } from './views/payrollView.js';
 import { renderPesanan } from './views/pesanan.js';
@@ -69,8 +69,8 @@ const ROUTES = {
     render: renderIzin
   },
   lembur: {
-    title: 'Lembur',
-    subtitle: 'Hard Cover / Soft Cover (Percetakan) & Per Jam (Live)',
+    title: 'Lembur & Absen Lembur',
+    subtitle: 'Live Sesi 1/2/3 (Wajib Absen Masuk/Keluar + Foto Dashboard) & Percetakan',
     icon: '⏱️',
     section: 'Operasional',
     roles: ['ADMIN', 'EMPLOYEE'],
@@ -253,6 +253,7 @@ btnQuickAbsen.addEventListener('click', () => navigate('absensi'));
 function showLoginView() {
   cleanupAbsensi();
   cleanupArusKas();
+  cleanupLembur();
   setReadOnlyMode(false);
   if (autoCheckoutInterval) {
     clearInterval(autoCheckoutInterval);
@@ -532,6 +533,9 @@ function navigate(routeKey, params = {}) {
   }
   if (currentRoute === 'arusKas' && routeKey !== 'arusKas') {
     cleanupArusKas();
+  }
+  if (currentRoute === 'lembur' && routeKey !== 'lembur') {
+    cleanupLembur();
   }
 
   currentRoute = routeKey;

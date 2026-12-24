@@ -12,9 +12,31 @@ export function renderLiveReport(container, ctx) {
 
   function draw() {
     const state = getState();
-    const sessions = state.attendance
+    const regularSessions = state.attendance
       .filter((a) => a.mode === 'LIVE')
-      .filter((a) => (!monthFilter ? true : a.date.startsWith(monthFilter)))
+      .map((a) => ({ ...a, isOvertime: false }));
+
+    const overtimeLiveSessions = (state.overtimes || [])
+      .filter((o) => o.mode === 'LIVE' && (o.checkInTime || o.liveRevenue))
+      .map((o) => {
+        const emp = getEmployeeById(o.employeeId);
+        return {
+          id: `ot_${o.id}`,
+          employeeId: o.employeeId,
+          date: o.date,
+          mode: 'LIVE',
+          division: o.division || emp?.division || 'LGS GRAFIS',
+          shiftId: o.shiftId || null,
+          checkInTime: o.checkInTime,
+          checkOutTime: o.checkOutTime,
+          liveRevenue: o.liveRevenue,
+          note: o.note,
+          isOvertime: true
+        };
+      });
+
+    const sessions = [...regularSessions, ...overtimeLiveSessions]
+      .filter((a) => (!monthFilter ? true : (a.date || '').startsWith(monthFilter)))
       .filter((a) => (studioFilter === 'ALL' ? true : a.division === studioFilter))
       .filter((a) => (shiftFilter === 'ALL' ? true : String(a.shiftId) === shiftFilter))
       .sort((a, b) => (b.date + (b.shiftId || '')).localeCompare(a.date + (a.shiftId || '')));
@@ -108,7 +130,10 @@ export function renderLiveReport(container, ctx) {
                       <tr>
                         <td>${a.date}</td>
                         <td><span class="badge ${a.division === 'LGS GRAFIS' ? 'badge-blue' : 'badge-purple'}">${a.division}</span></td>
-                        <td><span class="badge badge-slate">Shift ${a.shiftId || '-'}</span></td>
+                        <td>
+                          <span class="badge badge-slate">Shift ${a.shiftId || '-'}</span>
+                          ${a.isOvertime ? '<br/><span class="badge badge-amber" style="margin-top:2px;">⏱ Lembur</span>' : ''}
+                        </td>
                         <td><strong>${emp ? emp.name : a.employeeId}</strong></td>
                         <td>${a.checkInTime ? a.checkInTime.slice(11, 16) : '-'} – ${a.checkOutTime ? a.checkOutTime.slice(11, 16) : 'Aktif'}</td>
                         <td class="num" style="color:#ea580c;">${formatRupiah(sh)}</td>
