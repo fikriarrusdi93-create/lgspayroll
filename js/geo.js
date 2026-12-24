@@ -1,11 +1,18 @@
 /**
- * Modul Geolocation Real-Time & Peta Interaktif (Leaflet) — LGS GRAFIS
+ * Modul Geolocation Real-Time, Anti-Fake GPS Multi-Sampel & Peta Interaktif (Leaflet) — LGS GRAFIS
  * - Membaca lokasi SEBENARNYA perangkat secara live (maximumAge: 0, anti cache lama!)
  * - Menyaring sinyal GPS dengan akurasi terbaik (radius meter terkecil)
- * - Fallback otomatis indoor jika satelit lemah, plus deteksi akurasi rendah (IP/Wi-Fi laptop)
+ * - Analisis Anti-Fake GPS berlapis:
+ *   1) Deteksi tampering API browser Geolocation (extension/DevTools spoofer)
+ *   2) Deteksi akurasi mustahil (<= 0m, <= 1m buatan) & akurasi terlalu lebar (> batas meter)
+ *   3) Deteksi koordinat beku identik + metadata satelit kosong (mock location statis)
+ *   4) Deteksi teleportasi kecepatan mustahil antar sampel & terhadap lokasi terakhir perangkat
+ *   5) Deteksi timestamp tidak sinkron (masa depan / cache basi)
  * - Reverse Geocoding alamat asli (Jalan/Desa/Kecamatan/Kota) via OpenStreetMap Nominatim
  * - Peta interaktif Leaflet (mode Peta Jalan & Satelit) dengan pin live perangkat + pin kantor
  */
+
+const LAST_FIX_STORAGE_KEY = 'lgs_last_verified_gps_v1';
 
 export function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
@@ -22,6 +29,233 @@ export function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
 
 export function getGoogleMapsUrl(lat, lng) {
   return `https://www.google.com/maps?q=${lat},${lng}`;
+}
+
+export function isLikelyMobileDevice() {
+  const ua = navigator.userAgent || '';
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && window.innerWidth <= 1024);
+}
+
+function isNativeGeoFunction(fn) {
+  if (typeof fn !== 'function') return false;
+  try {
+    const src = Function.prototype.toString.call(fn);
+    return src.includes('[native code]');
+  } catch {
+    return true;
+  }
+}
+
+function readLastStoredFix() {
+  try {
+    const raw = localStorage.getItem(LAST_FIX_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveVerifiedLocationFix(fix) {
+  if (!fix || !Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
+  try {
+    localStorage.setItem(
+      LAST_FIX_STORAGE_KEY,
+      JSON.stringify({
+        lat: fix.lat,
+        lng: fix.lng,
+        accuracy: fix.accuracy,
+        timestamp: Date.now()
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/**
+ * Analisis Anti-Fake GPS dari kumpulan sampel watchPosition + riwayat terakhir
+ */
+export function evaluateAntiFakeGps(samples, bestFix, { maxAccuracyMeters = 250 } = {}) {
+  const hardFlags = [];
+  const softFlags = [];
+  let trustScore = 100;
+  const list = Array.isArray(samples) && samples.length > 0 ? samples : bestFix ? [bestFix] : [];
+  const fix = bestFix || list[list.length - 1];
+
+  if (!fix) {
+    return {
+      trustScore: 0,
+      trustLevel: 'BLOCKED',
+      mockSuspected: true,
+      mockReason: 'Data koordinat GPS kosong',
+      flags: ['NO_FIX'],
+      sampleCount: 0
+    };
+  }
+
+  // 1. Cek integritas fungsi browser Geolocation (deteksi spoofer ekstensi / DevTools override)
+  if (
+    navigator.geolocation &&
+    (!isNativeGeoFunction(navigator.geolocation.getCurrentPosition) ||
+      !isNativeGeoFunction(navigator.geolocation.watchPosition))
+  ) {
+    hardFlags.push('BROWSER_GEO_OVERRIDDEN');
+    trustScore -= 70;
+  }
+
+  // 2. Validitas koordinat dasar
+  if (
+    !Number.isFinite(fix.lat) ||
+    !Number.isFinite(fix.lng) ||
+    fix.lat < -90 ||
+    fix.lat > 90 ||
+    fix.lng < -180 ||
+    fix.lng > 180 ||
+    (fix.lat === 0 && fix.lng === 0)
+  ) {
+    hardFlags.push('INVALID_COORDINATES');
+    trustScore -= 90;
+  }
+
+  // 3. Cek akurasi tidak wajar (0m / <= 1m khas Fake GPS Android & ekstensi)
+  const rawAcc = Number(fix.rawAccuracy ?? fix.accuracy);
+  if (!Number.isFinite(rawAcc) || rawAcc <= 0) {
+    hardFlags.push('ZERO_ACCURACY_MOCK');
+    trustScore -= 80;
+  } else if (rawAcc <= 1.0) {
+    hardFlags.push('ARTIFICIAL_1M_ACCURACY');
+    trustScore -= 65;
+  } else if (rawAcc > maxAccuracyMeters) {
+    softFlags.push(`LOW_ACCURACY_${Math.round(rawAcc)}M`);
+    trustScore -= 30;
+  }
+
+  // 4. Cek timestamp masa depan atau cache basi
+  const now = Date.now();
+  const tsDiffSec = Math.round((now - (fix.timestamp || now)) / 1000);
+  if (tsDiffSec < -120) {
+    hardFlags.push('FUTURE_GPS_TIMESTAMP');
+    trustScore -= 60;
+  } else if (tsDiffSec > 60) {
+    softFlags.push('STALE_GPS_TIMESTAMP');
+    trustScore -= 25;
+  }
+
+  // 5. Analisis antar sampel: teleportasi & koordinat beku buatan
+  if (list.length >= 2) {
+    let exactSameCoords = true;
+    let exactSameAcc = true;
+    let allNoAltitude = true;
+    let allNoMotion = true;
+
+    for (let i = 0; i < list.length; i++) {
+      const cur = list[i];
+      if (cur.altitude !== null && cur.altitude !== undefined) allNoAltitude = false;
+      if (
+        (cur.speed !== null && cur.speed !== undefined) ||
+        (cur.heading !== null && cur.heading !== undefined)
+      ) {
+        allNoMotion = false;
+      }
+
+      if (i > 0) {
+        const prev = list[i - 1];
+        if (cur.rawLat !== prev.rawLat || cur.rawLng !== prev.rawLng) {
+          exactSameCoords = false;
+        }
+        if (cur.rawAccuracy !== prev.rawAccuracy) {
+          exactSameAcc = false;
+        }
+
+        // Cek loncatan teleportasi antar sampel presisi tinggi
+        const dtSec = Math.max(0.1, ((cur.receivedAt || cur.timestamp) - (prev.receivedAt || prev.timestamp)) / 1000);
+        const stepDist = calculateDistanceMeters(prev.lat, prev.lng, cur.lat, cur.lng);
+        const bothSharp = (prev.accuracy || 999) <= 80 && (cur.accuracy || 999) <= 80;
+        if (bothSharp && stepDist > 400 && dtSec <= 60 && stepDist / dtSec > 55) {
+          hardFlags.push(`TELEPORT_SAMPLE_${stepDist}M`);
+          trustScore -= 70;
+        }
+      }
+    }
+
+    const spanMs =
+      (list[list.length - 1].receivedAt || now) - (list[0].receivedAt || now);
+
+    // Indikasi kuat mock GPS statis di HP: >= 4 sampel identik persis + akurasi bulat rendah <= 5m + tanpa altitude/speed
+    if (
+      isLikelyMobileDevice() &&
+      list.length >= 4 &&
+      spanMs >= 2000 &&
+      exactSameCoords &&
+      exactSameAcc &&
+      rawAcc <= 5 &&
+      Number.isInteger(rawAcc) &&
+      allNoAltitude &&
+      allNoMotion
+    ) {
+      hardFlags.push('STATIC_MOCK_SIGNAL');
+      trustScore -= 65;
+    } else if (
+      isLikelyMobileDevice() &&
+      list.length >= 3 &&
+      exactSameCoords &&
+      exactSameAcc &&
+      allNoAltitude &&
+      allNoMotion &&
+      rawAcc <= 10
+    ) {
+      softFlags.push('LOW_VARIANCE_SIGNAL');
+      trustScore -= 20;
+    }
+  }
+
+  // 6. Cek teleportasi terhadap lokasi terverifikasi terakhir di perangkat ini
+  const prevStored = readLastStoredFix();
+  if (prevStored && Number.isFinite(prevStored.lat) && Number.isFinite(prevStored.lng)) {
+    const elapsedSec = (now - (prevStored.timestamp || 0)) / 1000;
+    if (elapsedSec > 1 && elapsedSec <= 900) {
+      const jumpMeters = calculateDistanceMeters(prevStored.lat, prevStored.lng, fix.lat, fix.lng);
+      const bothReliable = (prevStored.accuracy || 999) <= 100 && (fix.accuracy || 999) <= 100;
+      if (bothReliable && jumpMeters > 500 && jumpMeters / elapsedSec > 55) {
+        hardFlags.push(`TELEPORT_HISTORY_${jumpMeters}M`);
+        trustScore -= 70;
+      }
+    }
+  }
+
+  trustScore = Math.max(0, Math.min(100, trustScore));
+  const mockSuspected = hardFlags.length > 0 || trustScore < 40;
+  const allFlags = [...hardFlags, ...softFlags];
+
+  const reasonMap = {
+    BROWSER_GEO_OVERRIDDEN: 'API Lokasi browser dimodifikasi / terdeteksi ekstensi spoofer',
+    INVALID_COORDINATES: 'Koordinat GPS tidak valid',
+    ZERO_ACCURACY_MOCK: 'Akurasi GPS 0 meter (pola Fake GPS)',
+    ARTIFICIAL_1M_ACCURACY: 'Akurasi buatan <= 1 meter (pola Fake GPS)',
+    FUTURE_GPS_TIMESTAMP: 'Waktu sinyal GPS tidak sinkron / dimanipulasi',
+    STATIC_MOCK_SIGNAL: 'Sinyal GPS beku identik tanpa fluktuasi satelit (indikasi Mock GPS)'
+  };
+
+  let mockReason = '';
+  if (hardFlags.length > 0) {
+    const first = hardFlags[0];
+    if (first.startsWith('TELEPORT_')) {
+      mockReason = 'Terdeteksi perpindahan lokasi mustahil / teleportasi (indikasi Fake GPS)';
+    } else {
+      mockReason = reasonMap[first] || 'Terdeteksi anomali sinyal Fake GPS';
+    }
+  } else if (mockSuspected) {
+    mockReason = 'Skor keaslian sinyal GPS terlalu rendah';
+  }
+
+  return {
+    trustScore,
+    trustLevel: mockSuspected ? 'BLOCKED' : trustScore >= 75 ? 'VERIFIED' : 'WARNING',
+    mockSuspected,
+    mockReason,
+    flags: allFlags,
+    sampleCount: list.length
+  };
 }
 
 export async function checkLocationEnvironment() {
@@ -116,21 +350,28 @@ export async function reverseGeocodeAddress(lat, lng) {
 
 /**
  * Ambil lokasi REAL-TIME perangkat (maximumAge: 0, anti cache lama!)
- * Mengumpulkan sampel GPS presisi tinggi minimal 2.5 detik (atau sampai akurasi <= 25m)
- * agar koordinat lonjakan awal tersaring dan yang dipakai adalah titik paling akurat.
+ * Mengumpulkan multi-sampel GPS presisi tinggi untuk penyaringan akurasi & verifikasi Anti-Fake GPS.
  */
 export async function getReliableLocation({
   onProgress = () => {},
   onSample = () => {},
   desiredAccuracy = 25,
-  highAccuracyTimeout = 11000
+  highAccuracyTimeout = 11000,
+  verifyAntiFake = false,
+  maxAccuracyMeters = 250
 } = {}) {
   const env = await checkLocationEnvironment();
   if (!env.ok) {
     throw new Error(env.message);
   }
 
-  onProgress('Membaca sinyal GPS langsung dari perangkat (tanpa cache)...');
+  onProgress(
+    verifyAntiFake
+      ? 'Memverifikasi sinyal satelit & keaslian GPS perangkat (anti-Fake GPS)...'
+      : 'Membaca sinyal GPS langsung dari perangkat (tanpa cache)...'
+  );
+
+  const collectedSamples = [];
 
   const highAccResult = await new Promise((resolve) => {
     let bestFix = null;
@@ -154,32 +395,59 @@ export async function getReliableLocation({
     watchId = navigator.geolocation.watchPosition(
       (pos) => {
         sampleCount++;
+        const rawAcc = Number(pos.coords.accuracy);
+        const acc = Number.isFinite(rawAcc) ? Math.round(rawAcc) : 999;
         const fix = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: Math.round(pos.coords.accuracy || 999),
+          rawLat: pos.coords.latitude,
+          rawLng: pos.coords.longitude,
+          accuracy: acc,
+          rawAccuracy: Number.isFinite(rawAcc) ? rawAcc : 999,
+          altitude: pos.coords.altitude,
+          altitudeAccuracy: pos.coords.altitudeAccuracy,
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
           source:
-            (pos.coords.accuracy || 999) <= 80
+            acc <= 80
               ? 'GPS Satelit / Presisi Tinggi'
-              : (pos.coords.accuracy || 999) <= 500
+              : acc <= 500
               ? 'Wi-Fi / Menara Seluler'
               : 'Estimasi Jaringan/IP (Akurasi Rendah)',
-          timestamp: pos.timestamp || Date.now()
+          timestamp: pos.timestamp || Date.now(),
+          receivedAt: Date.now()
         };
+
+        collectedSamples.push(fix);
 
         // Ambil selalu fix paling akurat, atau fix lebih baru jika akurasinya mirip
         if (!bestFix || fix.accuracy <= bestFix.accuracy) {
           bestFix = fix;
           onSample(bestFix);
-          onProgress(`Sinyal perangkat terbaca (±${fix.accuracy}m • sampel #${sampleCount}), menyempurnakan...`);
+          onProgress(
+            verifyAntiFake
+              ? `Memeriksa keaslian GPS (±${fix.accuracy}m • sampel #${sampleCount})...`
+              : `Sinyal perangkat terbaca (±${fix.accuracy}m • sampel #${sampleCount}), menyempurnakan...`
+          );
         }
 
         const elapsed = Date.now() - startedAt;
-        // Berhenti cepat jika sudah dapat GPS sangat tajam (<= 25m) dan minimal 1.2 detik berlalu
-        if (fix.accuracy <= desiredAccuracy && (sampleCount >= 2 || elapsed >= 1500)) {
-          finish({ ok: true, fix: bestFix });
-        } else if (fix.accuracy <= 65 && sampleCount >= 3 && elapsed >= 3000) {
-          finish({ ok: true, fix: bestFix });
+        if (verifyAntiFake) {
+          // Untuk verifikasi anti-Fake GPS: kumpulkan minimal 3 sampel (>= 2.2 detik) jika sinyal tajam
+          if (fix.accuracy <= desiredAccuracy && sampleCount >= 3 && elapsed >= 2200) {
+            finish({ ok: true, fix: bestFix });
+          } else if (fix.accuracy <= 80 && sampleCount >= 4 && elapsed >= 3400) {
+            finish({ ok: true, fix: bestFix });
+          } else if (elapsed >= 4500 && bestFix) {
+            finish({ ok: true, fix: bestFix });
+          }
+        } else {
+          // Berhenti cepat jika sudah dapat GPS sangat tajam (<= 25m) dan minimal 1.2 detik berlalu
+          if (fix.accuracy <= desiredAccuracy && (sampleCount >= 2 || elapsed >= 1500)) {
+            finish({ ok: true, fix: bestFix });
+          } else if (fix.accuracy <= 65 && sampleCount >= 3 && elapsed >= 3000) {
+            finish({ ok: true, fix: bestFix });
+          }
         }
       },
       (err) => {
@@ -200,7 +468,16 @@ export async function getReliableLocation({
   });
 
   if (highAccResult.ok) {
-    return highAccResult.fix;
+    const antiFake = evaluateAntiFakeGps(collectedSamples, highAccResult.fix, { maxAccuracyMeters });
+    return {
+      ...highAccResult.fix,
+      trustScore: antiFake.trustScore,
+      trustLevel: antiFake.trustLevel,
+      mockSuspected: antiFake.mockSuspected,
+      mockReason: antiFake.mockReason,
+      securityFlags: antiFake.flags,
+      sampleCount: antiFake.sampleCount
+    };
   }
 
   if (highAccResult.fatal) {
@@ -212,13 +489,32 @@ export async function getReliableLocation({
   return new Promise((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const acc = Math.round(pos.coords.accuracy || 999);
-        resolve({
+        const rawAcc = Number(pos.coords.accuracy);
+        const acc = Number.isFinite(rawAcc) ? Math.round(rawAcc) : 999;
+        const fix = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
+          rawLat: pos.coords.latitude,
+          rawLng: pos.coords.longitude,
           accuracy: acc,
+          rawAccuracy: Number.isFinite(rawAcc) ? rawAcc : 999,
+          altitude: pos.coords.altitude,
+          altitudeAccuracy: pos.coords.altitudeAccuracy,
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
           source: acc <= 500 ? 'Lokasi Jaringan Wi-Fi/BTS' : 'Estimasi Jaringan/IP (Akurasi Rendah)',
-          timestamp: pos.timestamp || Date.now()
+          timestamp: pos.timestamp || Date.now(),
+          receivedAt: Date.now()
+        };
+        const antiFake = evaluateAntiFakeGps([fix], fix, { maxAccuracyMeters });
+        resolve({
+          ...fix,
+          trustScore: antiFake.trustScore,
+          trustLevel: antiFake.trustLevel,
+          mockSuspected: antiFake.mockSuspected,
+          mockReason: antiFake.mockReason,
+          securityFlags: antiFake.flags,
+          sampleCount: antiFake.sampleCount
         });
       },
       (err) => reject(new Error(mapGeoError(err))),
@@ -306,15 +602,16 @@ export class LiveLocationWatcher {
 export function createInteractiveMap(containerEl, {
   officeLat,
   officeLng,
-  geofenceRadius = 250,
+  geofenceRadius = 1000,
   draggableOffice = false,
   onOfficeMove = null
 }) {
   if (!window.L || !containerEl) return null;
 
+  const initialZoom = geofenceRadius >= 800 ? 14 : 16;
   const map = window.L.map(containerEl, {
     center: [officeLat, officeLng],
-    zoom: 16,
+    zoom: initialZoom,
     zoomControl: true
   });
 
@@ -411,7 +708,8 @@ export function createInteractiveMap(containerEl, {
       officeMarker.setLatLng([lat, lng]);
       officeCircle.setLatLng([lat, lng]);
       if (radius) officeCircle.setRadius(radius);
-      map.setView([lat, lng], 17, { animate: true });
+      const z = (radius || geofenceRadius) >= 800 ? 14 : 16;
+      map.setView([lat, lng], z, { animate: true });
     },
     destroy() {
       map.remove();

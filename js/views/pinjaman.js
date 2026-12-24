@@ -14,6 +14,8 @@ import {
 
 export function renderPinjaman(container, ctx) {
   const isEmployee = ctx.activeUser.role === 'EMPLOYEE';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
+  const canEdit = !isEmployee && !isReadOnly;
 
   function draw() {
     const state = getState();
@@ -40,7 +42,7 @@ export function renderPinjaman(container, ctx) {
               <div class="card-title">🏦 Daftar Pinjaman / Kasbon Karyawan</div>
               <div class="card-sub">Total sisa pinjaman aktif: <strong style="color:var(--danger);">${formatRupiah(totalRemaining)}</strong></div>
             </div>
-            ${!isEmployee ? '<button id="btnAddLoan" class="btn btn-primary btn-sm">＋ Input Pinjaman Baru</button>' : ''}
+            ${canEdit ? '<button id="btnAddLoan" class="btn btn-primary btn-sm">＋ Input Pinjaman Baru</button>' : ''}
           </div>
 
           <div class="table-wrap">
@@ -54,13 +56,13 @@ export function renderPinjaman(container, ctx) {
                   <th class="num">Sisa Pinjaman</th>
                   <th>Status</th>
                   <th>Keterangan</th>
-                  ${!isEmployee ? '<th>Aksi</th>' : ''}
+                  ${canEdit ? '<th>Aksi</th>' : ''}
                 </tr>
               </thead>
               <tbody>
                 ${
                   list.length === 0
-                    ? `<tr><td colspan="${isEmployee ? 7 : 8}" style="text-align:center;padding:24px;color:var(--text-muted);">Tidak ada data pinjaman.</td></tr>`
+                    ? `<tr><td colspan="${canEdit ? 8 : 7}" style="text-align:center;padding:24px;color:var(--text-muted);">Tidak ada data pinjaman.</td></tr>`
                     : list
                         .map((l) => {
                           const emp = getEmployeeById(l.employeeId);
@@ -78,7 +80,7 @@ export function renderPinjaman(container, ctx) {
                         <td>${stBadge}</td>
                         <td style="font-size:12px;color:#475569;">${l.note || '-'}</td>
                         ${
-                          !isEmployee
+                          canEdit
                             ? `<td>
                               <div class="row" style="gap:5px;flex-wrap:nowrap;">
                                 ${l.remaining > 0 ? `<button class="btn btn-success btn-xs" data-pay="${l.id}">💸 Potong/Bayar</button>` : ''}

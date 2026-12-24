@@ -44,12 +44,29 @@ function formatWaPhone(phone) {
 }
 
 export function renderKaryawan(container, ctx) {
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
   let modeFilter = 'ALL';
+
+  function formatLastLogin(isoStr) {
+    if (!isoStr) return 'Belum pernah login';
+    try {
+      return new Date(isoStr).toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch {
+      return isoStr;
+    }
+  }
 
   function draw() {
     const state = getState();
-    const list = state.employees.filter((e) => (modeFilter === 'ALL' ? true : e.mode === modeFilter));
-    const nonAdminCount = state.employees.filter((e) => e.role !== 'ADMIN').length;
+    const visibleEmployees = state.employees.filter((e) => e.role !== 'SUPER_ADMIN');
+    const list = visibleEmployees.filter((e) => (modeFilter === 'ALL' ? true : e.mode === modeFilter));
+    const nonAdminCount = visibleEmployees.filter((e) => e.role !== 'ADMIN').length;
 
     container.innerHTML = `
       <div class="stack">
@@ -61,19 +78,19 @@ export function renderKaryawan(container, ctx) {
             </div>
             <div class="row">
               ${
-                nonAdminCount > 0
+                !isReadOnly && nonAdminCount > 0
                   ? `<button id="btnClearAllEmp" class="btn btn-danger btn-sm">🧹 Hapus Semua Karyawan (${nonAdminCount})</button>`
                   : ''
               }
               <button id="btnExportEmp" class="btn btn-secondary btn-sm">📥 Export Excel</button>
-              <button id="btnAddEmp" class="btn btn-primary btn-sm">＋ Tambah Karyawan &amp; Akun</button>
+              ${!isReadOnly ? '<button id="btnAddEmp" class="btn btn-primary btn-sm">＋ Tambah Karyawan &amp; Akun</button>' : ''}
             </div>
           </div>
 
           <div class="chip-bar" style="margin-bottom:14px;">
-            <button class="chip ${modeFilter === 'ALL' ? 'active' : ''}" data-filter="ALL">Semua (${state.employees.length})</button>
-            <button class="chip ${modeFilter === 'PERCETAKAN' ? 'active' : ''}" data-filter="PERCETAKAN">🖨️ Percetakan (${state.employees.filter((e) => e.mode === 'PERCETAKAN').length})</button>
-            <button class="chip ${modeFilter === 'LIVE' ? 'active' : ''}" data-filter="LIVE">🎥 Live Media Sosial (${state.employees.filter((e) => e.mode === 'LIVE').length})</button>
+            <button class="chip ${modeFilter === 'ALL' ? 'active' : ''}" data-filter="ALL">Semua (${visibleEmployees.length})</button>
+            <button class="chip ${modeFilter === 'PERCETAKAN' ? 'active' : ''}" data-filter="PERCETAKAN">🖨️ Percetakan (${visibleEmployees.filter((e) => e.mode === 'PERCETAKAN').length})</button>
+            <button class="chip ${modeFilter === 'LIVE' ? 'active' : ''}" data-filter="LIVE">🎥 Live Media Sosial (${visibleEmployees.filter((e) => e.mode === 'LIVE').length})</button>
           </div>
 
           <div class="table-wrap">
@@ -126,6 +143,11 @@ export function renderKaryawan(container, ctx) {
                             : '<span class="badge badge-amber" style="margin-top:3px;">Belum Terhubung Auth</span>'
                           : ''
                       }
+                      ${
+                        isReadOnly && isCloudMode()
+                          ? `<div style="font-size:10.5px;color:#475569;margin-top:3px;">Login terakhir: <strong>${formatLastLogin(emp.lastSignInAt)}</strong></div>`
+                          : ''
+                      }
                     </td>
                     <td>
                       <div style="font-family:monospace;font-size:12px;">${emp.norek || '-'}</div>
@@ -139,14 +161,14 @@ export function renderKaryawan(container, ctx) {
                     <td>
                       <div class="row" style="gap:5px;flex-wrap:nowrap;">
                         ${
-                          isCloudMode()
+                          !isReadOnly && isCloudMode()
                             ? `<button class="btn ${emp.authUserId ? 'btn-secondary' : 'btn-warning'} btn-xs" title="Atur / Reset Password Login Karyawan" data-activate="${emp.id}">${emp.authUserId ? '🔒 Password' : '⚡ Buat Password'}</button>`
                             : ''
                         }
                         <button class="btn btn-secondary btn-xs" title="Lihat Cara Akses Aplikasi" data-guide="${emp.id}">🔑 Akses</button>
-                        <button class="btn btn-secondary btn-xs" data-edit="${emp.id}">✏️</button>
+                        ${!isReadOnly ? `<button class="btn btn-secondary btn-xs" data-edit="${emp.id}">✏️</button>` : ''}
                         ${
-                          emp.role !== 'ADMIN'
+                          !isReadOnly && emp.role !== 'ADMIN'
                             ? `<button class="btn btn-danger btn-xs" data-del="${emp.id}">🗑️</button>`
                             : ''
                         }

@@ -29,6 +29,7 @@ function calcDaysBetween(startStr, endStr) {
 
 export function renderIzin(container, ctx) {
   const isEmployee = ctx.activeUser.role === 'EMPLOYEE';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
   let statusFilter = 'ALL';
 
   function draw() {
@@ -56,7 +57,7 @@ export function renderIzin(container, ctx) {
                 }
               </div>
             </div>
-            <button id="btnAddLeave" class="btn btn-primary btn-sm">＋ Ajukan Tidak Masuk / Izin</button>
+            ${!isReadOnly ? '<button id="btnAddLeave" class="btn btn-primary btn-sm">＋ Ajukan Tidak Masuk / Izin</button>' : ''}
           </div>
 
           <div class="row-between" style="margin-bottom:14px;">
@@ -79,13 +80,13 @@ export function renderIzin(container, ctx) {
                   <th>Alasan Tidak Masuk</th>
                   <th>Status</th>
                   <th>Catatan Admin</th>
-                  <th>Aksi</th>
+                  ${!isReadOnly ? '<th>Aksi</th>' : ''}
                 </tr>
               </thead>
               <tbody>
                 ${
                   list.length === 0
-                    ? `<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--text-muted);">Belum ada pengajuan izin / tidak masuk.</td></tr>`
+                    ? `<tr><td colspan="${isReadOnly ? 7 : 8}" style="text-align:center;padding:28px;color:var(--text-muted);">Belum ada pengajuan izin / tidak masuk.</td></tr>`
                     : list
                         .map((item) => {
                           const emp = getEmployeeById(item.employeeId);
@@ -113,7 +114,9 @@ export function renderIzin(container, ctx) {
                         <td style="max-width:260px;">${item.reason || '-'}</td>
                         <td>${stBadge}</td>
                         <td style="font-size:12px;color:#475569;">${item.adminNote || '-'}</td>
-                        <td>
+                        ${
+                          !isReadOnly
+                            ? `<td>
                           <div class="row" style="gap:5px;flex-wrap:nowrap;">
                             ${
                               !isEmployee
@@ -127,7 +130,9 @@ export function renderIzin(container, ctx) {
                                 : '<span style="font-size:11px;color:var(--text-muted);">-</span>'
                             }
                           </div>
-                        </td>
+                        </td>`
+                            : ''
+                        }
                       </tr>
                     `;
                         })
@@ -307,7 +312,7 @@ export function renderIzin(container, ctx) {
   }
 
   draw();
-  if (ctx.routeParams?.openModal) {
+  if (ctx.routeParams?.openModal && !isReadOnly) {
     openLeaveModal(ctx.routeParams.employeeId);
   }
 }

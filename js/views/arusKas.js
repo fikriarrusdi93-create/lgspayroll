@@ -278,6 +278,7 @@ export function renderArusKas(container, ctx) {
   cleanupArusKas();
 
   const isAdmin = ctx.activeUser.role === 'ADMIN';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
   const isEmployee = !isAdmin;
   const PAGE_SIZE = 50;
 
@@ -431,12 +432,18 @@ export function renderArusKas(container, ctx) {
               </p>
             </div>
             <div class="row" style="gap:8px;">
-              <button id="btnAddCashIn" class="btn btn-sm" style="background:#ecfdf5;color:#065f46;border-color:#6ee7b7;font-weight:700;">
-                ＋ ${isAdmin ? 'Kas Masuk' : 'Lapor Setoran'}
-              </button>
-              <button id="btnAddCashOut" class="btn btn-sm" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5;font-weight:700;">
-                − ${isAdmin ? 'Kas Keluar' : 'Lapor Pengeluaran'}
-              </button>
+              ${
+                !isReadOnly
+                  ? `
+                <button id="btnAddCashIn" class="btn btn-sm" style="background:#ecfdf5;color:#065f46;border-color:#6ee7b7;font-weight:700;">
+                  ＋ ${isAdmin ? 'Kas Masuk' : 'Lapor Setoran'}
+                </button>
+                <button id="btnAddCashOut" class="btn btn-sm" style="background:#fef2f2;color:#991b1b;border-color:#fca5a5;font-weight:700;">
+                  − ${isAdmin ? 'Kas Keluar' : 'Lapor Pengeluaran'}
+                </button>
+              `
+                  : ''
+              }
               <button id="btnManualRefreshCf" class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border-color:rgba(255,255,255,0.35);">
                 🔄 Sync
               </button>
@@ -683,9 +690,11 @@ export function renderArusKas(container, ctx) {
                               : r.status === 'PENDING'
                               ? '<span class="badge badge-amber">Menunggu ACC</span>'
                               : '<span class="badge badge-red">Ditolak</span>';
-                          const canApprove = isAdmin && r.editable && r.status === 'PENDING';
+                          const canApprove = !isReadOnly && isAdmin && r.editable && r.status === 'PENDING';
                           const canDelete =
-                            r.editable && (isAdmin || (isEmployee && r.sourceRole === 'EMPLOYEE' && r.status === 'PENDING'));
+                            !isReadOnly &&
+                            r.editable &&
+                            (isAdmin || (isEmployee && r.sourceRole === 'EMPLOYEE' && r.status === 'PENDING'));
                           const saldoHtml =
                             r.runningBalance === null
                               ? '<span style="color:var(--text-muted);font-weight:500;">—</span>'
@@ -721,7 +730,7 @@ export function renderArusKas(container, ctx) {
                                   ${canApprove ? `<button class="btn btn-success btn-xs" data-cf-acc="${r.rawId}" title="Setujui masuk Buku Kas Umum">✓ ACC</button>` : ''}
                                   ${canApprove ? `<button class="btn btn-danger btn-xs" data-cf-rej="${r.rawId}" title="Tolak inputan">✕</button>` : ''}
                                   ${canDelete ? `<button class="btn btn-secondary btn-xs" data-cf-del="${r.rawId}" title="Hapus transaksi">🗑️</button>` : ''}
-                                  ${!canApprove && !canDelete ? '<span style="font-size:11px;color:var(--text-muted);">Otomatis</span>' : ''}
+                                  ${!canApprove && !canDelete ? `<span style="font-size:11px;color:var(--text-muted);">${isReadOnly ? 'Lihat Saja' : 'Otomatis'}</span>` : ''}
                                 </div>
                               </td>
                             </tr>

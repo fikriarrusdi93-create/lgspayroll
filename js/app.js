@@ -10,6 +10,7 @@ import {
   getState,
   isCloudMode,
   setCloudMode,
+  setReadOnlyMode,
   syncFromSupabase,
   runAutoCheckoutEngine
 } from './store.js';
@@ -129,6 +130,7 @@ let currentRoute = 'dashboard';
 let currentRouteParams = {};
 let activeUser = {
   role: 'ADMIN',
+  isReadOnly: false,
   employeeId: null,
   label: 'Admin / Owner LGS GRAFIS',
   email: '',
@@ -251,6 +253,7 @@ btnQuickAbsen.addEventListener('click', () => navigate('absensi'));
 function showLoginView() {
   cleanupAbsensi();
   cleanupArusKas();
+  setReadOnlyMode(false);
   if (autoCheckoutInterval) {
     clearInterval(autoCheckoutInterval);
     autoCheckoutInterval = null;
@@ -278,16 +281,21 @@ async function enterSupabaseApp(session) {
       );
     }
 
-    const isAdmin = profile.role === 'ADMIN';
+    const isSuperAdmin = profile.role === 'SUPER_ADMIN';
+    const isAdmin = profile.role === 'ADMIN' || isSuperAdmin;
     setCloudMode(true, authUser.id);
+    setReadOnlyMode(isSuperAdmin);
     await syncFromSupabase(isAdmin);
 
     activeUser = {
       role: isAdmin ? 'ADMIN' : 'EMPLOYEE',
+      isReadOnly: isSuperAdmin,
       employeeId: profile.id,
-      label: profile.name,
+      label: isSuperAdmin ? 'Mode Pantau' : profile.name,
       email: profile.email || authUser.email,
-      meta: isAdmin
+      meta: isSuperAdmin
+        ? 'Akses Lihat Semua Menu • Hanya-Baca'
+        : isAdmin
         ? 'Admin / Owner • Akses Penuh'
         : `${profile.mode === 'LIVE' ? `Live • ${profile.division}` : 'Percetakan'}`
     };
@@ -295,9 +303,13 @@ async function enterSupabaseApp(session) {
     cloudUserBox.classList.remove('hidden');
     demoSwitcherBox.classList.add('hidden');
     btnSyncCloud.classList.remove('hidden');
-    // Hilangkan tombol Absen Cepat di akun Owner (khusus Karyawan saja)
+    // Hilangkan tombol Absen Cepat di akun Owner / Mode Pantau (khusus Karyawan saja)
     btnQuickAbsen.classList.toggle('hidden', isAdmin);
-    cloudRoleBadge.textContent = isAdmin ? '☁️ SUPABASE • OWNER' : '☁️ SUPABASE • KARYAWAN';
+    cloudRoleBadge.textContent = isSuperAdmin
+      ? '👁️ PANTAU (READ-ONLY)'
+      : isAdmin
+      ? '☁️ SUPABASE • OWNER'
+      : '☁️ SUPABASE • KARYAWAN';
     cloudUserName.textContent = activeUser.label;
     cloudUserEmail.textContent = activeUser.email;
     activeUserMeta.textContent = activeUser.meta;
@@ -316,6 +328,7 @@ async function enterSupabaseApp(session) {
 
 function enterDemoApp() {
   setCloudMode(false, null);
+  setReadOnlyMode(false);
   cloudUserBox.classList.add('hidden');
   demoSwitcherBox.classList.remove('hidden');
   btnSyncCloud.classList.add('hidden');
@@ -402,6 +415,7 @@ btnLogout.addEventListener('click', async () => {
   if (isCloudMode()) {
     await signOutSupabase();
     setCloudMode(false, null);
+    setReadOnlyMode(false);
     toast('Anda telah keluar dari akun.', 'info');
   } else {
     sessionStorage.removeItem(DEMO_SESSION_KEY);

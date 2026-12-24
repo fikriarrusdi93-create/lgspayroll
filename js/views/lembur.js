@@ -21,6 +21,8 @@ const OVERTIME_LABELS = {
 
 export function renderLembur(container, ctx) {
   const isEmployee = ctx.activeUser.role === 'EMPLOYEE';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
+  const showAdminActions = !isEmployee && !isReadOnly;
   let statusFilter = 'ALL';
 
   function draw() {
@@ -46,7 +48,7 @@ export function renderLembur(container, ctx) {
                 Soft Cover: <strong>${formatRupiah(state.settings.percetakan.softCoverRatePerPcs)}/pcs</strong>
               </div>
             </div>
-            <button id="btnAddOvertime" class="btn btn-primary btn-sm">＋ Ajukan / Input Lembur</button>
+            ${!isReadOnly ? '<button id="btnAddOvertime" class="btn btn-primary btn-sm">＋ Ajukan / Input Lembur</button>' : ''}
           </div>
 
           <div class="row-between" style="margin-bottom:14px;">
@@ -71,13 +73,13 @@ export function renderLembur(container, ctx) {
                   <th class="num">Total Honor</th>
                   <th>Status</th>
                   <th>Keterangan</th>
-                  ${!isEmployee ? '<th>Aksi Admin</th>' : ''}
+                  ${showAdminActions ? '<th>Aksi Admin</th>' : ''}
                 </tr>
               </thead>
               <tbody>
                 ${
                   rows.length === 0
-                    ? `<tr><td colspan="${isEmployee ? 8 : 9}" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada data lembur.</td></tr>`
+                    ? `<tr><td colspan="${showAdminActions ? 9 : 8}" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada data lembur.</td></tr>`
                     : rows
                         .map((o) => {
                           const emp = getEmployeeById(o.employeeId);
@@ -98,7 +100,7 @@ export function renderLembur(container, ctx) {
                         <td>${stBadge}</td>
                         <td style="font-size:12px;color:#475569;">${o.note || '-'}</td>
                         ${
-                          !isEmployee
+                          showAdminActions
                             ? `<td>
                               <div class="row" style="gap:5px;flex-wrap:nowrap;">
                                 ${o.status !== 'APPROVED' ? `<button class="btn btn-success btn-xs" data-acc="${o.id}">✓ ACC</button>` : ''}
@@ -323,7 +325,7 @@ export function renderLembur(container, ctx) {
   }
 
   draw();
-  if (ctx.routeParams?.openModal) {
+  if (ctx.routeParams?.openModal && !isReadOnly) {
     openOvertimeModal(ctx.routeParams.employeeId);
   }
 }

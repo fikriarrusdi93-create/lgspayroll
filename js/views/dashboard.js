@@ -11,7 +11,7 @@ export function renderDashboard(container, ctx) {
   const today = todayISO(0);
   const month = currentMonthISO();
 
-  const activeEmps = state.employees.filter((e) => e.active !== false && e.role !== 'ADMIN');
+  const activeEmps = state.employees.filter((e) => e.active !== false && e.role !== 'ADMIN' && e.role !== 'SUPER_ADMIN');
   const percetakanEmps = activeEmps.filter((e) => e.mode === 'PERCETAKAN');
   const liveLgs = activeEmps.filter((e) => e.mode === 'LIVE' && e.division === 'LGS GRAFIS');
   const liveNaylla = activeEmps.filter((e) => e.mode === 'LIVE' && e.division === 'NAYLLA ID');

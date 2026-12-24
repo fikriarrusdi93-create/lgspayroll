@@ -21,6 +21,8 @@ export function renderPayrollView(container, ctx) {
   let periodType = 'FULL';
   let modeFilter = 'ALL';
   const isEmployee = ctx.activeUser.role === 'EMPLOYEE';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
+  const canEdit = !isEmployee && !isReadOnly;
 
   function draw() {
     const state = getState();
@@ -107,7 +109,7 @@ export function renderPayrollView(container, ctx) {
                       <option value="PERCETAKAN" ${modeFilter === 'PERCETAKAN' ? 'selected' : ''}>Percetakan Saja</option>
                       <option value="LIVE" ${modeFilter === 'LIVE' ? 'selected' : ''}>Live Media Sosial Saja</option>
                     </select>
-                    <button id="btnAutoFillAbsent" class="btn btn-secondary btn-sm" title="Isi otomatis hari tidak masuk dari (Target Hari - Hadir) saat tutup buku akhir bulan">⚡ Tutup Buku (${targetDays} - Hadir)</button>`
+                    ${canEdit ? `<button id="btnAutoFillAbsent" class="btn btn-secondary btn-sm" title="Isi otomatis hari tidak masuk dari (Target Hari - Hadir) saat tutup buku akhir bulan">⚡ Tutup Buku (${targetDays} - Hadir)</button>` : ''}`
                   : ''
               }
               <button id="btnExportPayroll" class="btn btn-success btn-sm">📥 Export Excel</button>
@@ -153,7 +155,7 @@ export function renderPayrollView(container, ctx) {
                     </td>
                     <td>
                       ${
-                        !isEmployee
+                        canEdit
                           ? `<div class="row" style="gap:4px;flex-wrap:nowrap;">
                               <button class="btn btn-secondary btn-xs btn-abs-dec" data-emp="${r.employee.id}" title="Kurangi 1 hari">−</button>
                               <input type="number" class="form-control input-absent-days" data-emp="${r.employee.id}" min="0" max="${r.expectedWorkDays}" value="${r.absentDays}" style="width:62px;padding:5px 7px;text-align:center;font-weight:700;color:${r.absentDays > 0 ? '#dc2626' : '#0b2538'};" />
@@ -171,7 +173,7 @@ export function renderPayrollView(container, ctx) {
                       <div style="color:var(--success);">+ ${formatRupiah(r.overtimePay + r.ownerBonus)}</div>
                       <div style="font-size:10.5px;color:var(--text-muted);font-weight:500;">L: ${formatRupiah(r.overtimePay)} • B: ${formatRupiah(r.ownerBonus)}</div>
                       ${
-                        !isEmployee
+                        canEdit
                           ? `<button class="btn btn-secondary btn-xs" style="margin-top:3px;" data-bonus="${r.employee.id}">✏️ Bonus</button>`
                           : ''
                       }
@@ -185,7 +187,7 @@ export function renderPayrollView(container, ctx) {
                       <div class="row" style="gap:5px;flex-wrap:nowrap;">
                         <button class="btn btn-primary btn-xs" data-slip="${r.employee.id}">🧾 Slip</button>
                         ${
-                          !isEmployee && r.loanDeduction > 0
+                          canEdit && r.loanDeduction > 0
                             ? `<button class="btn btn-warning btn-xs" title="Eksekusi pengurangan saldo pinjaman setelah transfer gaji" data-settle-loan="${r.employee.id}">✓ Potong</button>`
                             : ''
                         }

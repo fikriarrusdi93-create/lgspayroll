@@ -207,7 +207,7 @@ export function calculateEmployeePayroll(emp, monthStr, periodType = 'FULL') {
 export function calculateAllPayroll(monthStr, periodType = 'FULL', modeFilter = 'ALL') {
   const state = getState();
   return state.employees
-    .filter((e) => e.active !== false && e.role !== 'ADMIN')
+    .filter((e) => e.active !== false && e.role !== 'ADMIN' && e.role !== 'SUPER_ADMIN')
     .filter((e) => (modeFilter === 'ALL' ? true : e.mode === modeFilter))
     .map((emp) => calculateEmployeePayroll(emp, monthStr, periodType));
 }

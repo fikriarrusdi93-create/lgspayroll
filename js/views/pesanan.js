@@ -13,6 +13,7 @@ import {
 import { exportToExcel } from '../export.js';
 
 export function renderPesanan(container, ctx) {
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
   let statusFilter = ctx.routeParams?.statusFilter || 'ALL';
   let searchQuery = '';
 
@@ -46,7 +47,7 @@ export function renderPesanan(container, ctx) {
             </div>
             <div class="row">
               <button id="btnExportOrders" class="btn btn-success btn-sm">📥 Export Excel Orderan</button>
-              <button id="btnAddOrder" class="btn btn-primary btn-sm">＋ Input Pesanan Baru</button>
+              ${!isReadOnly ? '<button id="btnAddOrder" class="btn btn-primary btn-sm">＋ Input Pesanan Baru</button>' : ''}
             </div>
           </div>
 
@@ -75,13 +76,13 @@ export function renderPesanan(container, ctx) {
                   <th>NAMA ALAMAT</th>
                   <th>ORDER MASUK</th>
                   <th>KET. DATA</th>
-                  <th>AKSI</th>
+                  ${!isReadOnly ? '<th>AKSI</th>' : ''}
                 </tr>
               </thead>
               <tbody>
                 ${
                   filtered.length === 0
-                    ? `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada pesanan untuk filter ini.</td></tr>`
+                    ? `<tr><td colspan="${isReadOnly ? 9 : 10}" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada pesanan untuk filter ini.</td></tr>`
                     : filtered
                         .map(
                           (o, idx) => `
@@ -92,22 +93,30 @@ export function renderPesanan(container, ctx) {
                     <td>${o.cover}</td>
                     <td class="num">${Number(o.jumlah).toLocaleString('id-ID')}</td>
                     <td>
-                      <select class="form-control inline-status-sel" data-order-id="${o.id}" style="padding:5px 8px;font-size:12px;min-width:170px;font-weight:700;">
-                        ${DESIGN_STATUSES.map(
-                          (st) => `<option value="${st.id}" ${o.statusDesain === st.id ? 'selected' : ''}>${st.label}</option>`
-                        ).join('')}
-                      </select>
-                      <div style="margin-top:4px;"><span class="badge ${getStatusBadgeClass(o.statusDesain)}">${o.statusDesain}</span></div>
+                      ${
+                        !isReadOnly
+                          ? `<select class="form-control inline-status-sel" data-order-id="${o.id}" style="padding:5px 8px;font-size:12px;min-width:170px;font-weight:700;">
+                              ${DESIGN_STATUSES.map(
+                                (st) => `<option value="${st.id}" ${o.statusDesain === st.id ? 'selected' : ''}>${st.label}</option>`
+                              ).join('')}
+                            </select>
+                            <div style="margin-top:4px;"><span class="badge ${getStatusBadgeClass(o.statusDesain)}">${o.statusDesain}</span></div>`
+                          : `<span class="badge ${getStatusBadgeClass(o.statusDesain)}">${o.statusDesain}</span>`
+                      }
                     </td>
                     <td style="max-width:190px;">${o.namaAlamat}</td>
                     <td style="white-space:nowrap;">${o.orderMasuk}</td>
                     <td style="max-width:200px;font-size:12px;color:#475569;">${o.ketData || '-'}</td>
-                    <td>
-                      <div class="row" style="gap:5px;flex-wrap:nowrap;">
-                        <button class="btn btn-secondary btn-xs" data-edit="${o.id}">✏️</button>
-                        <button class="btn btn-danger btn-xs" data-del="${o.id}">🗑️</button>
-                      </div>
-                    </td>
+                    ${
+                      !isReadOnly
+                        ? `<td>
+                            <div class="row" style="gap:5px;flex-wrap:nowrap;">
+                              <button class="btn btn-secondary btn-xs" data-edit="${o.id}">✏️</button>
+                              <button class="btn btn-danger btn-xs" data-del="${o.id}">🗑️</button>
+                            </div>
+                          </td>`
+                        : ''
+                    }
                   </tr>
                 `
                         )

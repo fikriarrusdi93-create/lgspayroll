@@ -79,10 +79,15 @@ function createInitialData() {
   return {
     settings: {
       companyName: 'LGS GRAFIS',
+      officeLabel: 'Kantor Pusat LGS GRAFIS',
       officeLat: -6.917464,
       officeLng: 107.619123,
-      geofenceRadiusMeters: 250,
-      enforceGeofence: false,
+      officeLocationLocked: false,
+      officeLockedAt: null,
+      geofenceRadiusMeters: 1000,
+      enforceGeofence: true,
+      blockFakeGps: true,
+      maxGpsAccuracyMeters: 250,
       checkoutToleranceHours: 2,
       workDaysPerMonth: 26,
       percetakan: {
@@ -118,11 +123,26 @@ function createInitialData() {
 
 let cloudMode = false;
 let currentAuthUid = null;
+let readOnlyMode = false;
 let cashflowTableMissing = false;
 const loadedMonths = new Set();
 const employeeMap = new Map();
 let state = loadLocalState();
 rebuildEmployeeIndex();
+
+export function setReadOnlyMode(enabled) {
+  readOnlyMode = Boolean(enabled);
+}
+
+export function isReadOnlyMode() {
+  return readOnlyMode;
+}
+
+function assertWritable() {
+  if (readOnlyMode) {
+    throw new Error('Mode pantau hanya-baca: tidak dapat mengubah data.');
+  }
+}
 
 function rebuildEmployeeIndex() {
   employeeMap.clear();
@@ -143,6 +163,14 @@ function loadLocalState() {
     // Migrasi kecil bila masih ada normalOutTime lama
     if (parsed?.settings?.percetakan && !parsed.settings.percetakan.maxOutTime) {
       parsed.settings.percetakan.maxOutTime = parsed.settings.percetakan.normalOutTime || '17:00';
+    }
+    // Migrasi kecil bila belum ada pengaturan geofence 1km / anti-fake GPS
+    if (parsed?.settings) {
+      if (parsed.settings.officeLabel === undefined) parsed.settings.officeLabel = 'Kantor Pusat LGS GRAFIS';
+      if (parsed.settings.officeLocationLocked === undefined) parsed.settings.officeLocationLocked = false;
+      if (parsed.settings.officeLockedAt === undefined) parsed.settings.officeLockedAt = null;
+      if (parsed.settings.blockFakeGps === undefined) parsed.settings.blockFakeGps = true;
+      if (parsed.settings.maxGpsAccuracyMeters === undefined) parsed.settings.maxGpsAccuracyMeters = 250;
     }
     // Migrasi kecil bila belum ada leaveRequests / cashflowEntries
     if (!Array.isArray(parsed.leaveRequests)) {
@@ -234,10 +262,15 @@ function mapSettingsFromRow(r) {
   if (!r) return def;
   return {
     companyName: r.company_name || def.companyName,
+    officeLabel: r.office_label || def.officeLabel,
     officeLat: Number(r.office_lat ?? def.officeLat),
     officeLng: Number(r.office_lng ?? def.officeLng),
+    officeLocationLocked: Boolean(r.office_location_locked),
+    officeLockedAt: r.office_locked_at || null,
     geofenceRadiusMeters: Number(r.geofence_radius_meters ?? def.geofenceRadiusMeters),
-    enforceGeofence: Boolean(r.enforce_geofence),
+    enforceGeofence: r.enforce_geofence !== undefined ? Boolean(r.enforce_geofence) : def.enforceGeofence,
+    blockFakeGps: r.block_fake_gps !== undefined ? Boolean(r.block_fake_gps) : def.blockFakeGps,
+    maxGpsAccuracyMeters: Number(r.max_gps_accuracy_meters ?? def.maxGpsAccuracyMeters),
     checkoutToleranceHours: Number(r.live_checkout_tolerance_hours ?? 2),
     workDaysPerMonth: Number(r.work_days_per_month ?? 26),
     percetakan: {
@@ -486,9 +519,31 @@ export async function syncFromSupabase(isAdmin = false) {
     };
   });
 
+  const mappedEmployees = (empRes.data || [])
+    .map(mapEmployeeFromRow)
+    .filter((e) => e.role !== 'SUPER_ADMIN');
+
+  if (readOnlyMode) {
+    try {
+      const actRes = await sb.rpc('get_accounts_activity');
+      if (!actRes.error && Array.isArray(actRes.data)) {
+        const actMap = new Map(actRes.data.map((r) => [r.employee_id, r]));
+        mappedEmployees.forEach((emp) => {
+          const act = actMap.get(emp.id);
+          if (act) {
+            emp.lastSignInAt = act.last_sign_in_at || null;
+            emp.emailConfirmedAt = act.email_confirmed_at || null;
+          }
+        });
+      }
+    } catch {
+      // opsional jika RPC belum dipasang
+    }
+  }
+
   state = {
     settings: mapSettingsFromRow(setRes.data),
-    employees: (empRes.data || []).map(mapEmployeeFromRow),
+    employees: mappedEmployees,
     attendance: (attRes.data || []).map(mapAttendanceFromRow),
     overtimes: (otRes.data || []).map(mapOvertimeFromRow),
     loans: (loanRes.data || []).map(mapLoanFromRow),
@@ -646,6 +701,7 @@ export function subscribeCashflowRealtime({ isAdmin = false, onSynced, onStatus 
 // ============================================================================
 
 export async function saveEmployeeRecord(payload, existingId = null) {
+  assertWritable();
   const cleanUsername = String(payload.username || '')
     .trim()
     .toLowerCase()
@@ -700,6 +756,7 @@ export async function saveEmployeeRecord(payload, existingId = null) {
 }
 
 export async function deleteEmployeeRecord(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('employees').delete().eq('id', id);
@@ -711,6 +768,7 @@ export async function deleteEmployeeRecord(id) {
 }
 
 export async function clearAllNonAdminEmployees() {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb.rpc('admin_clear_employees');
@@ -744,6 +802,7 @@ export async function clearAllNonAdminEmployees() {
 }
 
 export async function createAttendanceCheckIn({ employee, date, shiftId, location, photoDataUrl, note }) {
+  assertWritable();
   const nowIso = new Date().toISOString();
   const effectiveMode = isLiveEmployee(employee) ? 'LIVE' : employee.mode;
   if (cloudMode) {
@@ -805,6 +864,7 @@ export async function completeAttendanceCheckOut({
   passedDeadline,
   extraNote
 }) {
+  assertWritable();
   const nowIso = new Date().toISOString();
   const mergedNote = extraNote ? (session.note ? `${session.note} | ${extraNote}` : extraNote) : session.note;
   const dayWeight = passedDeadline ? 0.5 : 1;
@@ -853,6 +913,7 @@ export async function completeAttendanceCheckOut({
 }
 
 export async function createOvertimeRecord(payload) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb
@@ -884,6 +945,7 @@ export async function createOvertimeRecord(payload) {
 }
 
 export async function updateOvertimeStatus(id, status) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb
@@ -898,6 +960,7 @@ export async function updateOvertimeStatus(id, status) {
 }
 
 export async function deleteOvertimeRecord(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('overtimes').delete().eq('id', id);
@@ -908,6 +971,7 @@ export async function deleteOvertimeRecord(id) {
 }
 
 export async function createLoanRecord(payload) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb
@@ -935,6 +999,7 @@ export async function createLoanRecord(payload) {
 }
 
 export async function updateLoanBalance(loan, newRemaining) {
+  assertWritable();
   const nextStatus = newRemaining <= 0 ? 'PAID' : 'ACTIVE';
   if (cloudMode) {
     const sb = getSupabaseClient();
@@ -954,6 +1019,7 @@ export async function updateLoanBalance(loan, newRemaining) {
 }
 
 export async function deleteLoanRecord(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('loans').delete().eq('id', id);
@@ -964,6 +1030,7 @@ export async function deleteLoanRecord(id) {
 }
 
 export async function savePayrollBonusRecord(periodKey, employeeId, amount, note) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('payroll_bonuses').upsert(
@@ -983,6 +1050,7 @@ export async function savePayrollBonusRecord(periodKey, employeeId, amount, note
 }
 
 export async function saveOrderRecord(payload, existingId = null) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const row = {
@@ -1023,6 +1091,7 @@ export async function saveOrderRecord(payload, existingId = null) {
 }
 
 export async function deleteOrderRecord(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('orders').delete().eq('id', id);
@@ -1033,6 +1102,7 @@ export async function deleteOrderRecord(id) {
 }
 
 export async function createLeaveRequestRecord(payload) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb
@@ -1069,6 +1139,7 @@ export async function createLeaveRequestRecord(payload) {
 }
 
 export async function updateLeaveRequestStatus(id, status, adminNote = '') {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb
@@ -1090,6 +1161,7 @@ export async function updateLeaveRequestStatus(id, status, adminNote = '') {
 }
 
 export async function deleteLeaveRequestRecord(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('leave_requests').delete().eq('id', id);
@@ -1100,6 +1172,7 @@ export async function deleteLeaveRequestRecord(id) {
 }
 
 export async function createCashflowEntry(payload) {
+  assertWritable();
   const row = {
     date: payload.date || todayISO(0),
     entry_type: payload.entryType === 'IN' ? 'IN' : 'OUT',
@@ -1157,6 +1230,7 @@ export async function createCashflowEntry(payload) {
 }
 
 export async function updateCashflowStatus(id, status, adminNote = '') {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb
@@ -1178,6 +1252,7 @@ export async function updateCashflowStatus(id, status, adminNote = '') {
 }
 
 export async function deleteCashflowEntry(id) {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { error } = await sb.from('cashflow_entries').delete().eq('id', id);
@@ -1188,34 +1263,53 @@ export async function deleteCashflowEntry(id) {
 }
 
 export async function saveCompanySettingsRecord(s) {
+  assertWritable();
+  let migrationNeeded = false;
   if (cloudMode) {
     const sb = getSupabaseClient();
-    const { error } = await sb
-      .from('company_settings')
-      .update({
-        company_name: s.companyName,
-        office_lat: s.officeLat,
-        office_lng: s.officeLng,
-        geofence_radius_meters: s.geofenceRadiusMeters,
-        enforce_geofence: s.enforceGeofence,
-        work_days_per_month: s.workDaysPerMonth,
-        percetakan_start_time: s.percetakan.startTime,
-        percetakan_min_out_time: s.percetakan.minOutTime,
-        percetakan_max_out_time: s.percetakan.maxOutTime,
-        percetakan_hard_cover_rate: s.percetakan.hardCoverRatePerPcs,
-        percetakan_soft_cover_rate: s.percetakan.softCoverRatePerPcs,
-        percetakan_hourly_overtime_rate: s.percetakan.hourlyOvertimeRate,
-        live_default_base_salary: s.live.defaultBaseSalary,
-        live_overtime_hourly_rate: s.live.overtimeHourlyRate,
-        live_checkout_tolerance_hours: s.checkoutToleranceHours,
-        live_shifts: s.live.shifts,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', 1);
-    if (error) throw error;
+    const basePayload = {
+      company_name: s.companyName,
+      office_lat: s.officeLat,
+      office_lng: s.officeLng,
+      geofence_radius_meters: s.geofenceRadiusMeters,
+      enforce_geofence: s.enforceGeofence,
+      work_days_per_month: s.workDaysPerMonth,
+      percetakan_start_time: s.percetakan.startTime,
+      percetakan_min_out_time: s.percetakan.minOutTime,
+      percetakan_max_out_time: s.percetakan.maxOutTime,
+      percetakan_hard_cover_rate: s.percetakan.hardCoverRatePerPcs,
+      percetakan_soft_cover_rate: s.percetakan.softCoverRatePerPcs,
+      percetakan_hourly_overtime_rate: s.percetakan.hourlyOvertimeRate,
+      live_default_base_salary: s.live.defaultBaseSalary,
+      live_overtime_hourly_rate: s.live.overtimeHourlyRate,
+      live_checkout_tolerance_hours: s.checkoutToleranceHours,
+      live_shifts: s.live.shifts,
+      updated_at: new Date().toISOString()
+    };
+    const extendedPayload = {
+      ...basePayload,
+      office_label: s.officeLabel || 'Kantor Pusat LGS GRAFIS',
+      office_location_locked: Boolean(s.officeLocationLocked),
+      office_locked_at: s.officeLocationLocked ? s.officeLockedAt || new Date().toISOString() : null,
+      block_fake_gps: s.blockFakeGps !== false,
+      max_gps_accuracy_meters: Number(s.maxGpsAccuracyMeters) || 250
+    };
+
+    const { error } = await sb.from('company_settings').update(extendedPayload).eq('id', 1);
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      if (msg.includes('column') || error.code === 'PGRST204' || error.code === '42703') {
+        const fallback = await sb.from('company_settings').update(basePayload).eq('id', 1);
+        if (fallback.error) throw fallback.error;
+        migrationNeeded = true;
+      } else {
+        throw error;
+      }
+    }
   }
   state.settings = s;
   saveState();
+  return { migrationNeeded };
 }
 
 // ============================================================================
@@ -1257,6 +1351,7 @@ export function getPercetakanMinOutDate(attRecord) {
  * - Di mode Lokal: memproses langsung di state lokal
  */
 export async function runAutoCheckoutEngine() {
+  assertWritable();
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb.rpc('run_auto_checkout');

@@ -22,6 +22,8 @@ import { triggerDownload } from '../export.js';
 let settingsMapCtrl = null;
 
 export function renderSettings(container, ctx) {
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
+
   function draw() {
     if (settingsMapCtrl) {
       settingsMapCtrl.destroy();
@@ -32,6 +34,17 @@ export function renderSettings(container, ctx) {
     const shifts = s.live.shifts;
     const sbCfg = getSupabaseConfig();
     const cloud = isCloudMode();
+    let isLocationLocked = Boolean(s.officeLocationLocked) || isReadOnly;
+
+    const lockedAtText = s.officeLockedAt
+      ? new Date(s.officeLockedAt).toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        })
+      : '';
 
     container.innerHTML = `
       <div class="stack">
@@ -41,7 +54,7 @@ export function renderSettings(container, ctx) {
             <strong>Mode Penyimpanan Aktif:</strong>
             ${
               cloud
-                ? `Terhubung ke <strong>Supabase Cloud</strong> (${sbCfg.url}). Semua perubahan pengaturan tersimpan langsung di database Postgres.`
+                ? `Terhubung ke <strong>Supabase Cloud</strong> (${sbCfg.url}). Akun <strong>Owner bebas dibuka dari tempat lain &amp; perangkat lain</strong> tanpa memindahkan titik pusat GPS absensi karyawan.`
                 : `Mode <strong>Demo Lokal (Browser)</strong>.`
             }
           </div>
@@ -51,11 +64,53 @@ export function renderSettings(container, ctx) {
           <div class="card">
             <div class="card-header">
               <div>
-                <div class="card-title">📍 Titik Lokasi Kantor / Studio LGS GRAFIS (Peta Interaktif)</div>
-                <div class="card-sub">Klik tombol GPS untuk pakai lokasi perangkat saat ini, atau <strong>klik / seret pin hijau langsung di peta</strong></div>
+                <div class="card-title">📍 Titik Pusat Kantor &amp; Geofence Absensi (Maks. 1 KM + Anti-Fake GPS)</div>
+                <div class="card-sub">
+                  ${
+                    isReadOnly
+                      ? 'Mode pantau hanya-baca: seluruh pengaturan lokasi &amp; jadwal terkunci.'
+                      : s.officeLocationLocked
+                      ? 'Titik pusat <strong>terkunci aman</strong> agar tidak sengaja tergeser saat Owner membuka aplikasi dari lokasi/perangkat lain.'
+                      : 'Saat berada di kantor pusat, klik tombol GPS atau <strong>klik / seret pin hijau di peta</strong>, lalu klik <strong>Kunci &amp; Simpan</strong>.'
+                  }
+                </div>
               </div>
-              <button type="button" id="btnUseMyLocation" class="btn btn-primary btn-sm">📡 Gunakan Lokasi Perangkat Sekarang</button>
+              <div class="row" style="gap:6px;flex-wrap:wrap;">
+                <span class="badge ${s.officeLocationLocked ? 'badge-green' : 'badge-amber'}">
+                  ${s.officeLocationLocked ? '🔒 Pusat Terkunci' : '🔓 Belum Dikunci'}
+                </span>
+                ${
+                  !isReadOnly
+                    ? s.officeLocationLocked
+                      ? `<button type="button" id="btnToggleOfficeLock" class="btn btn-warning btn-sm">🔓 Buka Kunci Titik Pusat</button>`
+                      : `
+                        <button type="button" id="btnUseMyLocation" class="btn btn-primary btn-sm">📡 Ambil GPS Pusat Sekarang</button>
+                        <button type="button" id="btnLockAndSaveOffice" class="btn btn-success btn-sm">🔒 Kunci &amp; Simpan Pusat</button>
+                      `
+                    : ''
+                }
+              </div>
             </div>
+
+            ${
+              s.officeLocationLocked
+                ? `<div class="alert alert-success" style="margin-bottom:10px;font-size:12px;">
+                    <span>🛡️</span>
+                    <div>
+                      <strong>Titik Pusat Kantor Terkunci${lockedAtText ? ` (${lockedAtText})` : ''}:</strong>
+                      Karyawan wajib absen maksimal <strong>${Number(s.geofenceRadiusMeters || 1000).toLocaleString('id-ID')} meter</strong> dari titik ini.
+                      Owner tetap dapat membuka aplikasi dari kota/perangkat lain tanpa batas GPS.
+                    </div>
+                  </div>`
+                : !isReadOnly
+                ? `<div class="alert alert-info" style="margin-bottom:10px;font-size:12px;">
+                    <span>💡</span>
+                    <div>
+                      <strong>Langkah Awal Pemasangan Pusat:</strong> Buka halaman ini dari perangkat di kantor pusat → klik <strong>📡 Ambil GPS Pusat Sekarang</strong> (atau geser pin hijau) → klik <strong>🔒 Kunci &amp; Simpan Pusat</strong>.
+                    </div>
+                  </div>`
+                : ''
+            }
 
             <!-- Peta Interaktif Pilih Titik Kantor -->
             <div id="settingsOfficeMap" class="live-map-box tall" style="margin-bottom:10px;"></div>
@@ -64,24 +119,41 @@ export function renderSettings(container, ctx) {
             </div>
 
             <div class="form-grid">
-              <div class="form-group">
-                <label class="form-label">Latitude Kantor</label>
-                <input type="number" step="0.000001" id="setLat" class="form-control" value="${s.officeLat}" required />
+              <div class="form-group full">
+                <label class="form-label">Nama / Label Pusat Kantor</label>
+                <input type="text" id="setOfficeLabel" class="form-control" value="${s.officeLabel || 'Kantor Pusat LGS GRAFIS'}" ${isLocationLocked ? 'disabled' : ''} placeholder="Contoh: Kantor Pusat LGS GRAFIS" />
               </div>
               <div class="form-group">
-                <label class="form-label">Longitude Kantor</label>
-                <input type="number" step="0.000001" id="setLng" class="form-control" value="${s.officeLng}" required />
+                <label class="form-label">Latitude Pusat Kantor</label>
+                <input type="number" step="0.000001" id="setLat" class="form-control" value="${s.officeLat}" ${isLocationLocked ? 'disabled' : ''} required />
               </div>
               <div class="form-group">
-                <label class="form-label">Radius Toleransi Absen (Meter)</label>
-                <input type="number" min="20" max="5000" id="setRadius" class="form-control" value="${s.geofenceRadiusMeters}" />
+                <label class="form-label">Longitude Pusat Kantor</label>
+                <input type="number" step="0.000001" id="setLng" class="form-control" value="${s.officeLng}" ${isLocationLocked ? 'disabled' : ''} required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Radius Maksimal Absen (Meter)</label>
+                <input type="number" min="20" max="5000" id="setRadius" class="form-control" value="${s.geofenceRadiusMeters || 1000}" />
+                <div class="form-hint">Standar 1 km = <strong>1000</strong> meter dari pusat kantor.</div>
               </div>
               <div class="form-group">
                 <label class="form-label">Kunci Wajib Dalam Radius (Geofence Strict)</label>
                 <select id="setEnforce" class="form-control">
+                  <option value="true" ${s.enforceGeofence ? 'selected' : ''}>Aktif — Wajib dalam radius (Tolak di luar batas)</option>
                   <option value="false" ${!s.enforceGeofence ? 'selected' : ''}>Nonaktif (Fleksibel — jarak tetap dicatat)</option>
-                  <option value="true" ${s.enforceGeofence ? 'selected' : ''}>Aktif (Tolak absen jika di luar radius meter)</option>
                 </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Proteksi Anti-Fake GPS (Multi-Sampel + Server)</label>
+                <select id="setBlockFakeGps" class="form-control">
+                  <option value="true" ${s.blockFakeGps !== false ? 'selected' : ''}>Aktif — Blokir Fake GPS, Teleportasi &amp; Anomali Sinyal</option>
+                  <option value="false" ${s.blockFakeGps === false ? 'selected' : ''}>Pantau Saja (Tetap tandai kecurigaan di Monitoring)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Batas Akurasi Sinyal GPS Maksimal (Meter)</label>
+                <input type="number" min="20" max="5000" id="setMaxAcc" class="form-control" value="${s.maxGpsAccuracyMeters || 250}" />
+                <div class="form-hint">Sinyal estimasi IP/VPN kasar (&gt; ${s.maxGpsAccuracyMeters || 250}m) otomatis ditolak saat proteksi aktif.</div>
               </div>
             </div>
             <div style="margin-top:10px;">
@@ -167,9 +239,13 @@ export function renderSettings(container, ctx) {
             </div>
           </div>
 
-          <div class="row" style="justify-content:flex-end;">
-            <button type="submit" id="btnSaveSettings" class="btn btn-primary btn-lg">💾 Simpan Semua Pengaturan</button>
-          </div>
+          ${
+            !isReadOnly
+              ? `<div class="row" style="justify-content:flex-end;">
+                  <button type="submit" id="btnSaveSettings" class="btn btn-primary btn-lg">💾 Simpan Semua Pengaturan</button>
+                </div>`
+              : ''
+          }
         </form>
 
         <div class="card">
@@ -182,7 +258,7 @@ export function renderSettings(container, ctx) {
           <div class="row">
             <button id="btnBackupJson" class="btn btn-secondary btn-sm">⬇️ Download Backup (.json)</button>
             ${
-              !cloud
+              !cloud && !isReadOnly
                 ? `
               <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
                 ⬆️ Restore Backup (.json)
@@ -197,9 +273,11 @@ export function renderSettings(container, ctx) {
       </div>
     `;
 
+    const labelIn = container.querySelector('#setOfficeLabel');
     const latIn = container.querySelector('#setLat');
     const lngIn = container.querySelector('#setLng');
     const radIn = container.querySelector('#setRadius');
+    const maxAccIn = container.querySelector('#setMaxAcc');
     const addrPrev = container.querySelector('#officeAddrPreview');
     const extLink = container.querySelector('#officeMapsExtLink');
 
@@ -213,12 +291,19 @@ export function renderSettings(container, ctx) {
       }
     }
 
+    if (isReadOnly) {
+      container.querySelectorAll('#settingsForm input, #settingsForm select, #settingsForm textarea').forEach((el) => {
+        el.disabled = true;
+      });
+    }
+
     settingsMapCtrl = createInteractiveMap(container.querySelector('#settingsOfficeMap'), {
       officeLat: Number(s.officeLat),
       officeLng: Number(s.officeLng),
-      geofenceRadius: Number(s.geofenceRadiusMeters || 250),
-      draggableOffice: true,
+      geofenceRadius: Number(s.geofenceRadiusMeters || 1000),
+      draggableOffice: !isLocationLocked,
       onOfficeMove: (lat, lng) => {
+        if (isLocationLocked) return;
         latIn.value = lat;
         lngIn.value = lng;
         updateOfficeAddressPreview(lat, lng);
@@ -229,43 +314,23 @@ export function renderSettings(container, ctx) {
 
     radIn?.addEventListener('change', () => {
       if (settingsMapCtrl) {
-        settingsMapCtrl.setOfficeLocation(Number(latIn.value), Number(lngIn.value), Number(radIn.value) || 250);
+        settingsMapCtrl.setOfficeLocation(Number(latIn.value), Number(lngIn.value), Number(radIn.value) || 1000);
       }
     });
 
-    // Ambil koordinat lokasi nyata perangkat saat ini
-    container.querySelector('#btnUseMyLocation')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = '⏳ Membaca GPS Perangkat...';
-      try {
-        const fix = await getReliableLocation();
-        latIn.value = fix.lat;
-        lngIn.value = fix.lng;
-        if (settingsMapCtrl) {
-          settingsMapCtrl.setUserLocation(fix.lat, fix.lng, fix.accuracy, true);
-          settingsMapCtrl.setOfficeLocation(fix.lat, fix.lng, Number(radIn.value) || 250);
-        }
-        await updateOfficeAddressPreview(fix.lat, fix.lng);
-        ctx.toast(`Lokasi perangkat terbaca (${fix.lat}, ${fix.lng} • ±${fix.accuracy}m). Klik Simpan Pengaturan.`, 'success');
-      } catch (err) {
-        ctx.toast(err.message, 'error');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '📡 Gunakan Lokasi Perangkat Sekarang';
-      }
-    });
-
-    container.querySelector('#settingsForm')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const saveBtn = container.querySelector('#btnSaveSettings');
-      saveBtn.disabled = true;
-
+    function buildUpdatedSettings(lockOverride = null) {
       const updated = structuredClone(s);
+      updated.officeLabel = (labelIn?.value || '').trim() || s.officeLabel || 'Kantor Pusat LGS GRAFIS';
       updated.officeLat = Number(latIn.value) || s.officeLat;
       updated.officeLng = Number(lngIn.value) || s.officeLng;
-      updated.geofenceRadiusMeters = Number(radIn.value) || 250;
+      updated.geofenceRadiusMeters = Math.max(20, Math.min(5000, Number(radIn.value) || 1000));
       updated.enforceGeofence = container.querySelector('#setEnforce').value === 'true';
+      updated.blockFakeGps = container.querySelector('#setBlockFakeGps').value === 'true';
+      updated.maxGpsAccuracyMeters = Math.max(20, Math.min(5000, Number(maxAccIn?.value) || 250));
+      if (lockOverride !== null) {
+        updated.officeLocationLocked = Boolean(lockOverride);
+        updated.officeLockedAt = lockOverride ? new Date().toISOString() : null;
+      }
       updated.checkoutToleranceHours = Number(container.querySelector('#setTolerance').value) || 2;
       updated.workDaysPerMonth = Number(container.querySelector('#setWorkDays').value) || 26;
 
@@ -282,10 +347,91 @@ export function renderSettings(container, ctx) {
         sh.start = container.querySelector(`#shiftStart_${i}`).value || sh.start;
         sh.end = container.querySelector(`#shiftEnd_${i}`).value || sh.end;
       });
+      return updated;
+    }
+
+    // Buka kunci titik pusat (dengan konfirmasi agar Owner di luar kota tidak salah klik)
+    container.querySelector('#btnToggleOfficeLock')?.addEventListener('click', async (e) => {
+      const ok = confirm(
+        'Yakin ingin membuka kunci titik pusat kantor?\n\nPastikan Anda memang ingin memindahkan lokasi pusat absensi. Jika hanya memantau dari lokasi lain, klik Batal.'
+      );
+      if (!ok) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await saveCompanySettingsRecord(buildUpdatedSettings(false));
+        ctx.toast(
+          res?.migrationNeeded
+            ? 'Kunci dibuka lokal. Jalankan supabase/add_geofence_1km_antifake.sql di SQL Editor Supabase agar kunci tersimpan permanen di server.'
+            : 'Kunci titik pusat kantor dibuka. Silakan atur titik baru lalu kunci kembali.',
+          res?.migrationNeeded ? 'warn' : 'info'
+        );
+        draw();
+      } catch (err) {
+        ctx.toast(err.message || 'Gagal membuka kunci lokasi.', 'error');
+        btn.disabled = false;
+      }
+    });
+
+    // Kunci & Simpan langsung titik pusat kantor
+    container.querySelector('#btnLockAndSaveOffice')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⏳ Mengunci & Menyimpan...';
+      try {
+        const res = await saveCompanySettingsRecord(buildUpdatedSettings(true));
+        ctx.toast(
+          res?.migrationNeeded
+            ? 'Koordinat & radius 1 km tersimpan! Jalankan supabase/add_geofence_1km_antifake.sql di Supabase SQL Editor untuk mengaktifkan validasi server & kunci permanen.'
+            : '🔒 Titik pusat kantor berhasil dikunci & disimpan! Owner bebas buka aplikasi dari lokasi/perangkat lain.',
+          res?.migrationNeeded ? 'warn' : 'success'
+        );
+        draw();
+      } catch (err) {
+        ctx.toast(err.message || 'Gagal mengunci titik pusat.', 'error');
+        btn.disabled = false;
+        btn.textContent = '🔒 Kunci & Simpan Pusat';
+      }
+    });
+
+    // Ambil koordinat lokasi nyata perangkat saat ini
+    container.querySelector('#btnUseMyLocation')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⏳ Membaca GPS Perangkat...';
+      try {
+        const fix = await getReliableLocation();
+        latIn.value = fix.lat;
+        lngIn.value = fix.lng;
+        if (settingsMapCtrl) {
+          settingsMapCtrl.setUserLocation(fix.lat, fix.lng, fix.accuracy, true);
+          settingsMapCtrl.setOfficeLocation(fix.lat, fix.lng, Number(radIn.value) || 1000);
+        }
+        await updateOfficeAddressPreview(fix.lat, fix.lng);
+        ctx.toast(`Lokasi pusat terbaca (${fix.lat}, ${fix.lng} • ±${fix.accuracy}m). Klik "Kunci & Simpan Pusat".`, 'success');
+      } catch (err) {
+        ctx.toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '📡 Ambil GPS Pusat Sekarang';
+      }
+    });
+
+    container.querySelector('#settingsForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = container.querySelector('#btnSaveSettings');
+      saveBtn.disabled = true;
+
+      const updated = buildUpdatedSettings(null);
 
       try {
-        await saveCompanySettingsRecord(updated);
-        ctx.toast('Semua pengaturan & titik lokasi kantor berhasil disimpan!', 'success');
+        const res = await saveCompanySettingsRecord(updated);
+        ctx.toast(
+          res?.migrationNeeded
+            ? 'Pengaturan tersimpan! Jalankan supabase/add_geofence_1km_antifake.sql di SQL Editor Supabase agar validasi server 1 km & anti-Fake GPS aktif penuh.'
+            : 'Semua pengaturan, radius GPS 1 km & proteksi anti-Fake GPS berhasil disimpan!',
+          res?.migrationNeeded ? 'warn' : 'success'
+        );
         draw();
       } catch (err) {
         ctx.toast(err.message || 'Gagal menyimpan pengaturan.', 'error');

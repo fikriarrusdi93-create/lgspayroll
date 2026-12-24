@@ -21,7 +21,8 @@ import {
   calculateDistanceMeters,
   getGoogleMapsUrl,
   reverseGeocodeAddress,
-  createInteractiveMap
+  createInteractiveMap,
+  saveVerifiedLocationFix
 } from '../geo.js';
 import { LiveCameraController } from '../camera.js';
 import { resolvePhotoUrl } from '../supabaseClient.js';
@@ -46,6 +47,7 @@ export function renderAbsensi(container, ctx) {
   const today = todayISO(0);
 
   const isAdmin = ctx.activeUser.role === 'ADMIN';
+  const isReadOnly = Boolean(ctx.activeUser.isReadOnly);
 
   // KHUSUS AKUN OWNER/ADMIN: Hanya Monitoring & Verifikasi Rekap Absensi Karyawan (tanpa form absen/kamera/GPS)
   if (isAdmin) {
@@ -103,7 +105,7 @@ export function renderAbsensi(container, ctx) {
                     .map((e) => `<option value="${e.id}" ${filterEmp === e.id ? 'selected' : ''}>${e.name} (${e.division})</option>`)
                     .join('')}
                 </select>
-                <button id="btnCheckAutoCheckout" class="btn btn-secondary btn-sm">🔄 Cek Auto-Checkout</button>
+                ${!isReadOnly ? '<button id="btnCheckAutoCheckout" class="btn btn-secondary btn-sm">🔄 Cek Auto-Checkout</button>' : ''}
                 <button id="btnExportAbsen" class="btn btn-success btn-sm">📥 Export Excel</button>
               </div>
             </div>
@@ -136,17 +138,31 @@ export function renderAbsensi(container, ctx) {
                                 : a.status === 'SEDANG_BEKERJA'
                                 ? '<span class="badge badge-blue">Sedang Bekerja</span>'
                                 : '<span class="badge badge-green">1 Hari Penuh</span>';
+                            const renderTrustPill = (loc) => {
+                              if (!loc) return '';
+                              if (loc.mockSuspected) {
+                                return '<span class="badge badge-red" style="font-size:10px;margin-left:4px;">🚫 Indikasi Fake GPS</span>';
+                              }
+                              if (typeof loc.trustScore === 'number' && loc.trustScore < 75) {
+                                return `<span class="badge badge-amber" style="font-size:10px;margin-left:4px;">⚠️ GPS ${loc.trustScore}%</span>`;
+                              }
+                              if (loc.serverValidated || typeof loc.trustScore === 'number') {
+                                return '<span class="badge badge-green" style="font-size:10px;margin-left:4px;">🛡️ Valid</span>';
+                              }
+                              return '';
+                            };
                             const mapsLinkIn = a.checkInLoc
-                              ? `<a href="${getGoogleMapsUrl(a.checkInLoc.lat, a.checkInLoc.lng)}" target="_blank" rel="noopener" style="color:var(--primary);font-weight:600;text-decoration:none;">📍 Masuk (${a.checkInLoc.distanceMeters ?? '?'}m)</a>${a.checkInLoc.address ? `<div style="font-size:10.5px;color:var(--text-muted);max-width:170px;">${a.checkInLoc.address}</div>` : ''}`
+                              ? `<a href="${getGoogleMapsUrl(a.checkInLoc.lat, a.checkInLoc.lng)}" target="_blank" rel="noopener" style="color:var(--primary);font-weight:600;text-decoration:none;">📍 Masuk (${a.checkInLoc.distanceMeters ?? '?'}m)</a>${renderTrustPill(a.checkInLoc)}${a.checkInLoc.address ? `<div style="font-size:10.5px;color:var(--text-muted);max-width:190px;">${a.checkInLoc.address}</div>` : ''}`
                               : '-';
                             const mapsLinkOut = a.checkOutLoc
-                              ? `<div style="margin-top:3px;"><a href="${getGoogleMapsUrl(a.checkOutLoc.lat, a.checkOutLoc.lng)}" target="_blank" rel="noopener" style="color:var(--success);font-weight:600;text-decoration:none;">🏁 Pulang (${a.checkOutLoc.distanceMeters ?? '?'}m)</a></div>`
+                              ? `<div style="margin-top:3px;"><a href="${getGoogleMapsUrl(a.checkOutLoc.lat, a.checkOutLoc.lng)}" target="_blank" rel="noopener" style="color:var(--success);font-weight:600;text-decoration:none;">🏁 Pulang (${a.checkOutLoc.distanceMeters ?? '?'}m)</a>${renderTrustPill(a.checkOutLoc)}</div>`
                               : '';
+                            const isLiveRow = a.mode === 'LIVE' || a.division === 'LGS GRAFIS' || a.division === 'NAYLLA ID';
                             const photosHtml =
                               a.checkInPhoto || a.checkOutPhoto
                                 ? `<div class="row" style="gap:5px;">
                                     ${a.checkInPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkInPhoto)}" data-preview-title="Selfie Masuk — ${e?.name || ''}">🖼️ Masuk</button>` : ''}
-                                    ${a.checkOutPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkOutPhoto)}" data-preview-title="Selfie Pulang — ${e?.name || ''}">🖼️ Pulang</button>` : ''}
+                                    ${a.checkOutPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkOutPhoto)}" data-preview-title="${isLiveRow ? 'Foto Dashboard Hasil Live (Kamera Belakang)' : 'Selfie Pulang'} — ${e?.name || ''}">${isLiveRow ? '📊 Dashboard' : '🖼️ Pulang'}</button>` : ''}
                                    </div>`
                                 : '<span style="color:var(--text-muted);font-size:11.5px;">-</span>';
                             const omsetHtml = a.liveRevenue
@@ -295,7 +311,11 @@ export function renderAbsensi(container, ctx) {
     const openSession = emp ? getOpenSession(emp.id) : null;
     const finishedToday = emp ? getTodayFinishedSessions(emp.id) : [];
     const isCheckOutMode = Boolean(openSession);
+    const requiresRearCamera = isLiveEmp && isCheckOutMode;
     const settings = state.settings;
+    const activeRadiusMeters = Number(settings.geofenceRadiusMeters || 1000);
+    const maxAccMeters = Number(settings.maxGpsAccuracyMeters || 250);
+    const blockFakeGps = settings.blockFakeGps !== false;
 
     const pMinOut = settings.percetakan.minOutTime || '15:00';
     const pMaxOut = settings.percetakan.maxOutTime || '17:00';
@@ -355,7 +375,7 @@ export function renderAbsensi(container, ctx) {
                   ${
                     !isLiveEmp
                       ? `Jadwal Percetakan: Masuk ${settings.percetakan.startTime} • Pulang ${pMinOut} s/d maks ${pMaxOut}`
-                      : `Jadwal Live (${emp?.division || '-'}): 3 Shift @ 6 jam • Wajib isi Omset Shopee &amp; TikTok setelah foto selfie saat Pulang`
+                      : `Jadwal Live (${emp?.division || '-'}): 3 Shift @ 6 jam • Absen Pulang wajib <strong>Kamera Belakang (foto Dashboard Hasil Live)</strong> &amp; isi Omset Shopee/TikTok`
                   }
                 </div>
               </div>
@@ -413,11 +433,11 @@ export function renderAbsensi(container, ctx) {
                 📍 Mendeteksi lokasi sebenarnya perangkat Anda...
               </div>
               <div id="gpsDetailText" style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
-                Pin biru = posisi perangkat Anda saat ini • Pin hijau = titik kantor LGS GRAFIS.
+                Pin biru = posisi perangkat Anda • Pin hijau = ${settings.officeLabel || 'Pusat Kantor LGS GRAFIS'} (maks. <strong>${activeRadiusMeters.toLocaleString('id-ID')} meter</strong> • 🛡️ Anti-Fake GPS aktif).
               </div>
               <div id="gpsLowAccWarn" class="alert alert-warn hidden" style="margin-bottom:10px;font-size:11.5px;padding:8px 10px;">
                 <span>⚠️</span>
-                <div>Akurasi perangkat saat ini masih lebar (umum pada laptop tanpa chip GPS karena memakai estimasi jaringan Wi-Fi/IP). Untuk akurasi presisi meteran, gunakan HP dengan GPS aktif atau aktifkan <strong>Location Services</strong> di perangkat.</div>
+                <div>Akurasi perangkat melebihi batas (±${maxAccMeters}m). Pastikan GPS HP menyala (Mode Presisi Tinggi), matikan VPN / aplikasi Fake GPS, lalu klik <strong>Kalibrasi Ulang</strong>.</div>
               </div>
 
               <div class="row">
@@ -437,19 +457,46 @@ export function renderAbsensi(container, ctx) {
           <div class="card stack">
             <div class="row-between">
               <div>
-                <div class="card-title">Langkah 2: Foto Selfie Kamera Langsung</div>
-                <div class="card-sub">Hanya kamera langsung • Tidak ada tombol upload file</div>
+                <div class="card-title">
+                  ${requiresRearCamera ? 'Langkah 2: Foto Dashboard Hasil Live (Kamera Belakang)' : 'Langkah 2: Foto Selfie Kamera Langsung'}
+                </div>
+                <div class="card-sub">
+                  ${
+                    requiresRearCamera
+                      ? 'Terkunci otomatis ke Kamera Belakang (tanpa opsi ganti kamera &amp; tanpa upload) untuk memotret Dashboard Hasil Live'
+                      : 'Hanya kamera langsung • Tidak ada tombol upload file'
+                  }
+                </div>
               </div>
-              <span id="camStatusBadge" class="badge badge-slate">Kamera Mati</span>
+              <span id="camStatusBadge" class="badge ${requiresRearCamera ? 'badge-amber' : 'badge-slate'}">
+                ${requiresRearCamera ? '📷 Kamera Belakang' : 'Kamera Mati'}
+              </span>
             </div>
 
+            ${
+              requiresRearCamera
+                ? `
+              <div class="alert alert-info" style="font-size:12px;padding:9px 12px;">
+                <span>📊</span>
+                <div>
+                  <strong>Wajib Foto Dashboard Hasil Live:</strong> Kamera yang terbuka otomatis adalah <strong>Kamera Belakang</strong> (tanpa mirror &amp; tanpa opsi ganti kamera). Arahkan dengan jelas ke layar hasil omset Live Shopee/TikTok.
+                </div>
+              </div>
+            `
+                : ''
+            }
+
             <div class="camera-stage" id="cameraStage">
-              <video id="liveVideo" class="mirrored hidden" autoplay playsinline muted></video>
-              <img id="capturedPreview" class="hidden" alt="Hasil Selfie Absensi" />
+              <video id="liveVideo" class="${requiresRearCamera ? '' : 'mirrored'} hidden" autoplay playsinline muted></video>
+              <img id="capturedPreview" class="hidden" alt="${requiresRearCamera ? 'Foto Dashboard Hasil Live' : 'Hasil Selfie Absensi'}" />
               <div id="cameraPlaceholder" class="camera-placeholder">
-                <div style="font-size:38px;margin-bottom:8px;">📷</div>
-                <div style="font-weight:600;color:#e0f2fe;">Kamera Belum Aktif</div>
-                <div style="font-size:12px;margin-top:4px;">Klik <strong>Kunci Lokasi Perangkat</strong> di sebelah kiri, lalu klik <strong>Buka Kamera</strong>.</div>
+                <div style="font-size:38px;margin-bottom:8px;">${requiresRearCamera ? '📊' : '📷'}</div>
+                <div style="font-weight:600;color:#e0f2fe;">
+                  ${requiresRearCamera ? 'Kamera Belakang Belum Aktif' : 'Kamera Belum Aktif'}
+                </div>
+                <div style="font-size:12px;margin-top:4px;">
+                  Klik <strong>Kunci Lokasi Perangkat</strong> di sebelah kiri, lalu klik <strong>${requiresRearCamera ? 'Buka Kamera Belakang' : 'Buka Kamera'}</strong>.
+                </div>
               </div>
               <div id="camLiveOverlay" class="camera-overlay-info hidden">
                 <span id="overlayTime">--:--:--</span>
@@ -458,15 +505,21 @@ export function renderAbsensi(container, ctx) {
             </div>
 
             <div class="row" style="justify-content:center;">
-              <button id="btnStartCam" class="btn btn-secondary" disabled>📷 Buka Kamera</button>
-              <button id="btnCapturePhoto" class="btn btn-primary hidden">📸 Ambil Foto Selfie</button>
-              <button id="btnRetakePhoto" class="btn btn-secondary hidden">🔄 Ulangi Foto</button>
+              <button id="btnStartCam" class="btn btn-secondary" disabled>
+                ${requiresRearCamera ? '📷 Buka Kamera Belakang' : '📷 Buka Kamera'}
+              </button>
+              <button id="btnCapturePhoto" class="btn btn-primary hidden">
+                ${requiresRearCamera ? '📸 Potret Dashboard Live' : '📸 Ambil Foto Selfie'}
+              </button>
+              <button id="btnRetakePhoto" class="btn btn-secondary hidden">
+                ${requiresRearCamera ? '🔄 Ulangi Foto Dashboard' : '🔄 Ulangi Foto'}
+              </button>
             </div>
 
             ${
               isLiveEmp
                 ? `
-              <!-- STEP 3 (KHUSUS KARYAWAN LIVE): Input Omset Akhir Live Shopee & TikTok (Aktif setelah Foto Selfie) -->
+              <!-- STEP 3 (KHUSUS KARYAWAN LIVE): Input Omset Akhir Live Shopee & TikTok (Aktif setelah Foto Dashboard) -->
               <div id="liveOmsetPanel" class="omset-panel ${isCheckOutMode ? 'locked' : 'info-mode'}">
                 <div class="row-between" style="margin-bottom:8px;gap:8px;">
                   <div>
@@ -478,15 +531,15 @@ export function renderAbsensi(container, ctx) {
                     </div>
                   </div>
                   <span id="omsetStatusBadge" class="badge ${isCheckOutMode ? 'badge-amber' : 'badge-slate'}">
-                    ${isCheckOutMode ? '🔒 Foto Selfie Dulu' : '🔒 Aktif Saat Absen Pulang'}
+                    ${isCheckOutMode ? '🔒 Foto Dashboard Dulu' : '🔒 Aktif Saat Absen Pulang'}
                   </span>
                 </div>
 
                 <div id="omsetLockHint" class="omset-hint">
                   ${
                     isCheckOutMode
-                      ? 'Ambil foto selfie terlebih dahulu di Langkah 2. Kolom input Omset Shopee &amp; TikTok akan otomatis aktif setelah foto selfie berhasil diambil.'
-                      : 'Form input Omset Shopee &amp; TikTok ini khusus untuk laporan akhir live — otomatis aktif saat Anda melakukan <strong>Absen Pulang</strong> setelah berhasil mengambil foto selfie.'
+                      ? 'Potret layar <strong>Dashboard Hasil Live</strong> dengan Kamera Belakang terlebih dahulu di Langkah 2. Kolom input Omset Shopee &amp; TikTok akan otomatis aktif setelah foto berhasil diambil.'
+                      : 'Form input Omset Shopee &amp; TikTok ini khusus untuk laporan akhir live — otomatis aktif saat Anda melakukan <strong>Absen Pulang</strong> setelah memotret Dashboard Hasil Live.'
                   }
                 </div>
 
@@ -591,11 +644,12 @@ export function renderAbsensi(container, ctx) {
                           const mapsLinkOut = a.checkOutLoc
                             ? `<div style="margin-top:3px;"><a href="${getGoogleMapsUrl(a.checkOutLoc.lat, a.checkOutLoc.lng)}" target="_blank" rel="noopener" style="color:var(--success);font-weight:600;text-decoration:none;">🏁 Pulang (${a.checkOutLoc.distanceMeters ?? '?'}m)</a></div>`
                             : '';
+                          const isLiveRow = a.mode === 'LIVE' || a.division === 'LGS GRAFIS' || a.division === 'NAYLLA ID';
                           const photosHtml =
                             a.checkInPhoto || a.checkOutPhoto
                               ? `<div class="row" style="gap:5px;">
                                   ${a.checkInPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkInPhoto)}" data-preview-title="Selfie Masuk — ${e?.name || ''}">🖼️ Masuk</button>` : ''}
-                                  ${a.checkOutPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkOutPhoto)}" data-preview-title="Selfie Pulang — ${e?.name || ''}">🖼️ Pulang</button>` : ''}
+                                  ${a.checkOutPhoto ? `<button class="btn btn-secondary btn-xs btn-view-photo" data-photo-path="${encodeURIComponent(a.checkOutPhoto)}" data-preview-title="${isLiveRow ? 'Foto Dashboard Hasil Live (Kamera Belakang)' : 'Selfie Pulang'} — ${e?.name || ''}">${isLiveRow ? '📊 Dashboard' : '🖼️ Pulang'}</button>` : ''}
                                  </div>`
                               : '<span style="color:var(--text-muted);font-size:11.5px;">-</span>';
                           const omsetHtml = a.liveRevenue
@@ -685,12 +739,12 @@ export function renderAbsensi(container, ctx) {
       omsetPanel.classList.toggle('locked', !active);
       if (omsetBadge) {
         omsetBadge.className = active ? 'badge badge-green' : 'badge badge-amber';
-        omsetBadge.textContent = active ? '✅ Aktif — Wajib Diisi' : '🔒 Foto Selfie Dulu';
+        omsetBadge.textContent = active ? '✅ Aktif — Wajib Diisi' : '🔒 Foto Dashboard Dulu';
       }
       if (omsetHint) {
         omsetHint.innerHTML = active
-          ? 'Foto selfie berhasil! Silakan isi <strong>Omset Shopee &amp; TikTok</strong> akhir live (isi <strong>0</strong> jika belum ada omset), lalu klik Simpan Absen Pulang.'
-          : 'Ambil foto selfie terlebih dahulu di Langkah 2. Kolom input Omset Shopee &amp; TikTok akan otomatis aktif setelah foto selfie berhasil diambil.';
+          ? 'Foto Dashboard Hasil Live berhasil diambil! Silakan isi <strong>Omset Shopee &amp; TikTok</strong> sesuai layar Dashboard (isi <strong>0</strong> jika belum ada omset), lalu klik Simpan Absen Pulang.'
+          : 'Potret layar <strong>Dashboard Hasil Live</strong> dengan Kamera Belakang terlebih dahulu di Langkah 2. Kolom input Omset Shopee &amp; TikTok akan otomatis aktif setelah foto berhasil diambil.';
       }
       updateOmsetPreview();
     }
@@ -702,7 +756,7 @@ export function renderAbsensi(container, ctx) {
     activeMapCtrl = createInteractiveMap(mapEl, {
       officeLat: Number(settings.officeLat),
       officeLng: Number(settings.officeLng),
-      geofenceRadius: Number(settings.geofenceRadiusMeters || 250),
+      geofenceRadius: activeRadiusMeters,
       draggableOffice: false
     });
 
@@ -713,7 +767,7 @@ export function renderAbsensi(container, ctx) {
         Number(settings.officeLat),
         Number(settings.officeLng)
       );
-      const radius = Number(settings.geofenceRadiusMeters || 250);
+      const radius = activeRadiusMeters;
       const insideFence = dist <= radius;
 
       if (activeMapCtrl) {
@@ -723,7 +777,7 @@ export function renderAbsensi(container, ctx) {
       btnOpenMaps.href = getGoogleMapsUrl(fix.lat, fix.lng);
       btnOpenMaps.classList.remove('hidden');
 
-      if (fix.accuracy > 300) {
+      if (fix.accuracy > maxAccMeters) {
         gpsLowAccWarn.classList.remove('hidden');
       } else {
         gpsLowAccWarn.classList.add('hidden');
@@ -731,7 +785,17 @@ export function renderAbsensi(container, ctx) {
 
       // Ambil alamat asli perangkat (reverse geocoding)
       const addr = await reverseGeocodeAddress(fix.lat, fix.lng);
-      const enriched = { ...fix, distanceMeters: dist, insideFence, address: addr || '' };
+      const enriched = {
+        ...fix,
+        distanceMeters: dist,
+        insideFence,
+        address: addr || '',
+        trustScore: typeof fix.trustScore === 'number' ? fix.trustScore : 100,
+        trustLevel: fix.trustLevel || 'VERIFIED',
+        mockSuspected: Boolean(fix.mockSuspected),
+        mockReason: fix.mockReason || '',
+        securityFlags: Array.isArray(fix.securityFlags) ? fix.securityFlags : []
+      };
       liveDeviceFix = enriched;
 
       if (!document.body.contains(gpsAddrLine)) return enriched;
@@ -745,33 +809,79 @@ export function renderAbsensi(container, ctx) {
         gpsBadge.textContent = `● Live (±${fix.accuracy}m)`;
         gpsDetail.innerHTML = `
           Koordinat Real-Time: <strong>${fix.lat}, ${fix.lng}</strong> (${fix.source})<br/>
-          Jarak ke Kantor LGS GRAFIS: <strong>${dist.toLocaleString('id-ID')} meter</strong> — klik <strong>Kunci Lokasi Perangkat</strong> untuk lanjut foto.
+          Jarak ke ${settings.officeLabel || 'Pusat Kantor'}: <strong>${dist.toLocaleString('id-ID')} meter</strong> (maks. ${radius.toLocaleString('id-ID')}m) — klik <strong>Kunci Lokasi Perangkat</strong> untuk verifikasi GPS &amp; lanjut foto.
         `;
       } else {
-        lockedLocation = enriched;
-        if (settings.enforceGeofence && !insideFence) {
+        // Lapis 1: Cek indikasi Fake GPS / lokasi palsu
+        if (blockFakeGps && enriched.mockSuspected) {
+          lockedLocation = null;
           gpsPanel.className = 'gps-panel err';
           gpsBadge.className = 'badge badge-red';
-          gpsBadge.textContent = `Di Luar Radius (${dist}m)`;
+          gpsBadge.textContent = '🚫 Indikasi Fake GPS';
           gpsDetail.innerHTML = `
-            Koordinat: <strong>${fix.lat}, ${fix.lng}</strong> (±${fix.accuracy}m • ${fix.source})<br/>
-            Jarak ke Kantor: <strong>${dist.toLocaleString('id-ID')} meter</strong> (batas maksimal: ${radius}m).
+            <strong>Absensi diblokir oleh Proteksi Anti-Fake GPS:</strong><br/>
+            ${enriched.mockReason || 'Terdeteksi anomali sinyal lokasi palsu.'}<br/>
+            <span style="font-size:11px;">Matikan aplikasi Fake GPS / Mock Location / ekstensi spoofer, nyalakan GPS asli HP, lalu klik <strong>Kalibrasi Ulang</strong>.</span>
           `;
           btnStartCam.disabled = true;
-          ctx.toast(`Lokasi Anda ${dist}m dari kantor (maks ${radius}m).`, 'error');
-        } else {
-          gpsPanel.className = 'gps-panel ok';
-          gpsBadge.className = 'badge badge-green';
-          gpsBadge.textContent = `🔒 Terkunci (±${fix.accuracy}m)`;
-          gpsDetail.innerHTML = `
-            Koordinat Terkunci: <strong>${fix.lat}, ${fix.lng}</strong> (${fix.source})<br/>
-            Jarak ke Kantor: <strong>${dist.toLocaleString('id-ID')} meter</strong>
-            ${insideFence ? '<span class="badge badge-green" style="margin-left:6px;">Dalam Radius</span>' : '<span class="badge badge-amber" style="margin-left:6px;">Geofence Fleksibel</span>'}
-          `;
-          overlayCoords.textContent = `${fix.lat}, ${fix.lng} (±${fix.accuracy}m)`;
-          btnStartCam.disabled = false;
-          ctx.toast('Lokasi nyata perangkat berhasil dikunci! Lanjut buka kamera selfie.', 'success');
+          ctx.toast(`Ditolak Anti-Fake GPS: ${enriched.mockReason || 'lokasi palsu terdeteksi'}.`, 'error');
+          return enriched;
         }
+
+        // Lapis 2: Cek batas akurasi maksimal (tolak estimasi IP / VPN kasar saat geofence aktif)
+        if (settings.enforceGeofence && blockFakeGps && enriched.accuracy > maxAccMeters) {
+          lockedLocation = null;
+          gpsPanel.className = 'gps-panel err';
+          gpsBadge.className = 'badge badge-red';
+          gpsBadge.textContent = `Akurasi Terlalu Lebar (±${enriched.accuracy}m)`;
+          gpsDetail.innerHTML = `
+            Akurasi sinyal saat ini <strong>±${enriched.accuracy} meter</strong> (batas maksimal ±${maxAccMeters} meter).<br/>
+            <span style="font-size:11px;">Sinyal jaringan/VPN terlalu kasar untuk memverifikasi lokasi. Gunakan HP dengan GPS Presisi Tinggi aktif lalu klik <strong>Kalibrasi Ulang</strong>.</span>
+          `;
+          btnStartCam.disabled = true;
+          ctx.toast(`Akurasi GPS terlalu lebar (±${enriched.accuracy}m, maks ±${maxAccMeters}m).`, 'error');
+          return enriched;
+        }
+
+        // Lapis 3: Cek jarak maksimal 1 km dari pusat kantor
+        if (settings.enforceGeofence && !insideFence) {
+          lockedLocation = null;
+          gpsPanel.className = 'gps-panel err';
+          gpsBadge.className = 'badge badge-red';
+          gpsBadge.textContent = `Di Luar Radius (${dist.toLocaleString('id-ID')}m)`;
+          gpsDetail.innerHTML = `
+            Koordinat: <strong>${fix.lat}, ${fix.lng}</strong> (±${fix.accuracy}m • ${fix.source})<br/>
+            Jarak ke ${settings.officeLabel || 'Pusat Kantor'}: <strong>${dist.toLocaleString('id-ID')} meter</strong> (batas maksimal: <strong>${radius.toLocaleString('id-ID')} meter</strong>).
+          `;
+          btnStartCam.disabled = true;
+          ctx.toast(`Lokasi Anda ${dist.toLocaleString('id-ID')}m dari pusat kantor (maks ${radius.toLocaleString('id-ID')}m).`, 'error');
+          return enriched;
+        }
+
+        // Lolos seluruh verifikasi GPS!
+        lockedLocation = enriched;
+        saveVerifiedLocationFix(enriched);
+        gpsPanel.className = 'gps-panel ok';
+        gpsBadge.className = 'badge badge-green';
+        gpsBadge.textContent = `🔒 Terkunci (±${fix.accuracy}m)`;
+        const trustBadge =
+          enriched.trustScore >= 75
+            ? `<span class="badge badge-green" style="margin-left:6px;">🛡️ GPS Asli (${enriched.trustScore}%)</span>`
+            : `<span class="badge badge-amber" style="margin-left:6px;">⚠️ Skor GPS ${enriched.trustScore}%</span>`;
+        gpsDetail.innerHTML = `
+          Koordinat Terkunci: <strong>${fix.lat}, ${fix.lng}</strong> (${fix.source})<br/>
+          Jarak ke ${settings.officeLabel || 'Pusat Kantor'}: <strong>${dist.toLocaleString('id-ID')} meter</strong>
+          ${insideFence ? '<span class="badge badge-green" style="margin-left:6px;">Dalam Radius</span>' : '<span class="badge badge-amber" style="margin-left:6px;">Geofence Fleksibel</span>'}
+          ${trustBadge}
+        `;
+        overlayCoords.textContent = `${fix.lat}, ${fix.lng} (±${fix.accuracy}m • ${dist}m)`;
+        btnStartCam.disabled = false;
+        ctx.toast(
+          requiresRearCamera
+            ? 'Lokasi GPS terverifikasi! Lanjut buka Kamera Belakang untuk memotret Dashboard Hasil Live.'
+            : 'Lokasi nyata perangkat terverifikasi! Lanjut buka kamera selfie.',
+          'success'
+        );
       }
       return enriched;
     }
@@ -839,32 +949,26 @@ export function renderAbsensi(container, ctx) {
       }
     });
 
-    // STEP 1: Kunci Lokasi Perangkat Real-Time
+    // STEP 1: Kunci Lokasi Perangkat Real-Time (Wajib verifikasi multi-sampel Anti-Fake GPS)
     btnGetLoc?.addEventListener('click', async () => {
       btnGetLoc.disabled = true;
-      btnGetLoc.textContent = '⏳ Mengunci Lokasi...';
+      btnGetLoc.textContent = '⏳ Memverifikasi GPS...';
       gpsPanel.className = 'gps-panel warn';
       gpsBadge.className = 'badge badge-amber';
-      gpsBadge.textContent = 'Menyaring GPS...';
+      gpsBadge.textContent = '🛡️ Cek Keaslian GPS...';
 
       try {
-        // Selalu ambil bacaan segar anti-cache (atau pakai live fix yang sudah sangat tajam < 35m & baru < 5 detik)
-        let fixToLock = liveDeviceFix;
-        const isFreshSharp =
-          fixToLock &&
-          fixToLock.accuracy <= 35 &&
-          Date.now() - (fixToLock.timestamp || 0) < 5000;
-
-        if (!isFreshSharp) {
-          fixToLock = await getReliableLocation({
-            onProgress: (msg) => {
-              gpsDetail.textContent = msg;
-            },
-            onSample: (s) => {
-              if (activeMapCtrl) activeMapCtrl.setUserLocation(s.lat, s.lng, s.accuracy, true);
-            }
-          });
-        }
+        // Selalu ambil multi-sampel segar anti-cache untuk verifikasi Anti-Fake GPS & jarak 1 km
+        const fixToLock = await getReliableLocation({
+          verifyAntiFake: true,
+          maxAccuracyMeters: maxAccMeters,
+          onProgress: (msg) => {
+            gpsDetail.textContent = msg;
+          },
+          onSample: (s) => {
+            if (activeMapCtrl) activeMapCtrl.setUserLocation(s.lat, s.lng, s.accuracy, true);
+          }
+        });
 
         await applyLiveFixToUI(fixToLock, { isLocked: true, forceCenter: true });
       } catch (err) {
@@ -879,12 +983,14 @@ export function renderAbsensi(container, ctx) {
       }
     });
 
-    // STEP 2: Buka Kamera Langsung
+    // STEP 2: Buka Kamera Langsung (Absen Pulang Live = WAJIB Kamera Belakang tanpa opsi switch!)
+    const targetFacingMode = requiresRearCamera ? 'environment' : 'user';
+
     btnStartCam?.addEventListener('click', async () => {
       try {
         btnStartCam.disabled = true;
-        btnStartCam.textContent = '⏳ Membuka Kamera...';
-        await cameraCtrl.start(videoEl, 'user');
+        btnStartCam.textContent = requiresRearCamera ? '⏳ Membuka Kamera Belakang...' : '⏳ Membuka Kamera...';
+        await cameraCtrl.start(videoEl, targetFacingMode, { strictRearOnMobile: requiresRearCamera });
         placeholderEl.classList.add('hidden');
         previewEl.classList.add('hidden');
         videoEl.classList.remove('hidden');
@@ -893,10 +999,10 @@ export function renderAbsensi(container, ctx) {
         btnCapture.classList.remove('hidden');
         btnRetake.classList.add('hidden');
         camBadge.className = 'badge badge-blue';
-        camBadge.textContent = '● Live Camera Aktif';
+        camBadge.textContent = requiresRearCamera ? '● Kamera Belakang Aktif' : '● Live Camera Aktif';
       } catch (err) {
         btnStartCam.disabled = false;
-        btnStartCam.textContent = '📷 Buka Kamera';
+        btnStartCam.textContent = requiresRearCamera ? '📷 Buka Kamera Belakang' : '📷 Buka Kamera';
         ctx.toast(err.message, 'error');
       }
     });
@@ -907,9 +1013,14 @@ export function renderAbsensi(container, ctx) {
         capturedPhotoDataUrl = cameraCtrl.captureWithWatermark({
           employeeName: empNow.name,
           division: empNow.division,
-          typeLabel: isCheckOutMode ? 'ABSEN PULANG' : 'ABSEN MASUK',
+          typeLabel: requiresRearCamera
+            ? 'ABSEN PULANG • DASHBOARD LIVE'
+            : isCheckOutMode
+            ? 'ABSEN PULANG'
+            : 'ABSEN MASUK',
           location: lockedLocation,
-          distanceText: `${lockedLocation?.distanceMeters ?? 0}m`
+          distanceText: `${lockedLocation?.distanceMeters ?? 0}m`,
+          highRes: requiresRearCamera
         });
         cameraCtrl.stop();
         videoEl.classList.add('hidden');
@@ -919,12 +1030,12 @@ export function renderAbsensi(container, ctx) {
         btnCapture.classList.add('hidden');
         btnRetake.classList.remove('hidden');
         camBadge.className = 'badge badge-green';
-        camBadge.textContent = '✅ Foto Siap';
+        camBadge.textContent = requiresRearCamera ? '✅ Foto Dashboard Siap' : '✅ Foto Siap';
         btnSubmit.disabled = false;
 
         if (isCheckOutMode && isLiveEmp) {
           setOmsetInputsActive(true);
-          ctx.toast('Foto selfie siap! Kolom Omset Shopee & TikTok sekarang aktif — silakan diisi.', 'success');
+          ctx.toast('Foto Dashboard Hasil Live siap! Kolom Omset Shopee & TikTok sekarang aktif — silakan diisi.', 'success');
           setTimeout(() => {
             omsetPanel?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             inputOmsetShopee?.focus();
@@ -940,14 +1051,14 @@ export function renderAbsensi(container, ctx) {
       btnSubmit.disabled = true;
       setOmsetInputsActive(false);
       try {
-        await cameraCtrl.start(videoEl, 'user');
+        await cameraCtrl.start(videoEl, targetFacingMode, { strictRearOnMobile: requiresRearCamera });
         previewEl.classList.add('hidden');
         videoEl.classList.remove('hidden');
         overlayEl.classList.remove('hidden');
         btnRetake.classList.add('hidden');
         btnCapture.classList.remove('hidden');
         camBadge.className = 'badge badge-blue';
-        camBadge.textContent = '● Live Camera Aktif';
+        camBadge.textContent = requiresRearCamera ? '● Kamera Belakang Aktif' : '● Live Camera Aktif';
       } catch (err) {
         ctx.toast(err.message, 'error');
       }
@@ -955,7 +1066,12 @@ export function renderAbsensi(container, ctx) {
 
     btnSubmit?.addEventListener('click', async () => {
       if (!lockedLocation || !capturedPhotoDataUrl) {
-        ctx.toast('Pastikan Lokasi GPS sudah dikunci dan Foto Selfie sudah diambil!', 'error');
+        ctx.toast(
+          requiresRearCamera
+            ? 'Pastikan Lokasi GPS sudah dikunci dan Foto Dashboard Hasil Live sudah diambil dengan Kamera Belakang!'
+            : 'Pastikan Lokasi GPS sudah dikunci dan Foto Selfie sudah diambil!',
+          'error'
+        );
         return;
       }
 
