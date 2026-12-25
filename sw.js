@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lgs-payroll-v21';
+const CACHE_NAME = 'lgs-payroll-v22';
 const ASSETS = [
   './',
   './index.html',
@@ -56,10 +56,15 @@ self.addEventListener('fetch', (event) => {
   const reqUrl = new URL(event.request.url);
   if (reqUrl.origin !== self.location.origin) return;
 
+  const isCodeOrDoc =
+    event.request.mode === 'navigate' ||
+    /\.(js|css|html|json)$/i.test(reqUrl.pathname) ||
+    reqUrl.pathname === '/';
+
   // Navigasi halaman (termasuk saat iOS membuka PWA dari Layar Utama)
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-store' })
         .then((res) => {
           if (res && res.status === 200 && res.type === 'basic') {
             const clone = res.clone();
@@ -77,7 +82,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, isCodeOrDoc ? { cache: 'no-store' } : undefined)
       .then((res) => {
         if (res && res.status === 200 && res.type === 'basic') {
           const clone = res.clone();

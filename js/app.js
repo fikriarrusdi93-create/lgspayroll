@@ -31,7 +31,7 @@ import {
 import { isSupabaseConfigured } from './config.js';
 import { renderLoginScreen } from './views/login.js';
 import { renderDashboard } from './views/dashboard.js';
-import { renderAbsensi, cleanupAbsensi } from './views/absensi.js';
+import { renderAbsensi, cleanupAbsensi } from './views/absensi.js?v=22';
 import { renderIzin } from './views/izin.js';
 import { renderKaryawan } from './views/karyawan.js';
 import { renderLembur, cleanupLembur } from './views/lembur.js';
