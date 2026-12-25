@@ -16,7 +16,8 @@ import {
   getPercetakanCheckOutStatus,
   runAutoCheckoutEngine,
   createAttendanceCheckIn,
-  completeAttendanceCheckOut
+  completeAttendanceCheckOut,
+  deleteAttendanceRecord
 } from '../store.js';
 import {
   getReliableLocation,
@@ -131,12 +132,13 @@ export function renderAbsensi(container, ctx) {
                     <th>Foto Selfie</th>
                     <th>Lokasi Maps</th>
                     <th>Omset / Ket.</th>
+                    ${!isReadOnly ? '<th>Aksi</th>' : ''}
                   </tr>
                 </thead>
                 <tbody>
                   ${
                     filteredRows.length === 0
-                      ? `<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--text-muted);">Belum ada data absensi karyawan pada filter ini.</td></tr>`
+                      ? `<tr><td colspan="${!isReadOnly ? 10 : 9}" style="text-align:center;padding:28px;color:var(--text-muted);">Belum ada data absensi karyawan pada filter ini.</td></tr>`
                       : filteredRows
                           .map((a) => {
                             const e = getEmployeeById(a.employeeId);
@@ -188,6 +190,13 @@ export function renderAbsensi(container, ctx) {
                                 <td>${photosHtml}</td>
                                 <td style="font-size:12px;">${mapsLinkIn}${mapsLinkOut}</td>
                                 <td>${omsetHtml}</td>
+                                ${
+                                  !isReadOnly
+                                    ? `<td>
+                                         <button class="btn btn-danger btn-xs btn-delete-att" data-att-id="${a.id}" title="Hapus data absensi ini">🗑️ Hapus</button>
+                                       </td>`
+                                    : ''
+                                }
                               </tr>
                             `;
                           })
@@ -235,6 +244,65 @@ export function renderAbsensi(container, ctx) {
               bodyHtml: `<div class="alert alert-danger">${err.message}</div>`
             });
           }
+        });
+      });
+
+      container.querySelectorAll('.btn-delete-att').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (isReadOnly) return;
+          const attId = btn.getAttribute('data-att-id');
+          const rec = getState().attendance.find((item) => item.id === attId);
+          if (!rec) return;
+          const empRec = getEmployeeById(rec.employeeId);
+          const empName = empRec ? empRec.name : rec.employeeId;
+          const statusLabel =
+            rec.status === 'SETENGAH_HARI'
+              ? '½ Hari (Auto)'
+              : rec.status === 'SEDANG_BEKERJA'
+              ? 'Sedang Bekerja'
+              : '1 Hari Penuh';
+
+          ctx.openModal({
+            title: '🗑️ Konfirmasi Hapus Absensi',
+            bodyHtml: `
+              <div class="alert alert-danger" style="margin-bottom:12px;">
+                <span>⚠️</span>
+                <div>
+                  <strong>Data absensi akan dihapus permanen!</strong><br/>
+                  Penghapusan ini juga otomatis memengaruhi rekap kehadiran, omset Live (jika ada), dan perhitungan gaji pada periode terkait.
+                </div>
+              </div>
+              <div class="cred-card">
+                <div class="cred-row"><span>Karyawan</span><strong>${empName}</strong></div>
+                <div class="cred-row"><span>Tanggal</span><strong>${rec.date}</strong></div>
+                <div class="cred-row"><span>Divisi / Shift</span><strong>${rec.division}${rec.shiftId ? ` (Shift ${rec.shiftId})` : ''}</strong></div>
+                <div class="cred-row"><span>Masuk / Pulang</span><strong>${formatLocalTimeHHMM(rec.checkInTime)} – ${formatLocalTimeHHMM(rec.checkOutTime)}</strong></div>
+                <div class="cred-row"><span>Status</span><strong>${statusLabel}</strong></div>
+              </div>
+            `,
+            footerHtml: `
+              <button type="button" id="btnCancelDelAtt" class="btn btn-secondary btn-sm">Batal</button>
+              <button type="button" id="btnConfirmDelAtt" class="btn btn-danger btn-sm">🗑️ Ya, Hapus Absensi</button>
+            `,
+            onMount: (card) => {
+              card.querySelector('#btnCancelDelAtt')?.addEventListener('click', () => ctx.closeModal());
+              card.querySelector('#btnConfirmDelAtt')?.addEventListener('click', async (ev) => {
+                const confirmBtn = ev.currentTarget;
+                confirmBtn.disabled = true;
+                confirmBtn.textContent = '⏳ Menghapus...';
+                try {
+                  await deleteAttendanceRecord(attId);
+                  ctx.closeModal();
+                  ctx.toast(`Data absensi ${empName} (${rec.date}) berhasil dihapus.`, 'success');
+                  drawAdminMonitoring();
+                } catch (err) {
+                  ctx.toast(err.message || 'Gagal menghapus data absensi.', 'error');
+                  confirmBtn.disabled = false;
+                  confirmBtn.textContent = '🗑️ Ya, Hapus Absensi';
+                }
+              });
+            }
+          });
         });
       });
 

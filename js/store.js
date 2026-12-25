@@ -997,6 +997,18 @@ export async function completeAttendanceCheckOut({
   return session;
 }
 
+export async function deleteAttendanceRecord(id) {
+  assertWritable();
+  if (!id) throw new Error('ID data absensi tidak ditemukan.');
+  if (cloudMode) {
+    const sb = getSupabaseClient();
+    const { error } = await sb.from('attendance').delete().eq('id', id);
+    if (error) throw error;
+  }
+  state.attendance = state.attendance.filter((a) => a.id !== id);
+  saveState();
+}
+
 export async function createOvertimeRecord(payload) {
   assertWritable();
   const nowIso = new Date().toISOString();
