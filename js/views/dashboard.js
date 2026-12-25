@@ -81,19 +81,19 @@ export function renderDashboard(container, ctx) {
 
   container.innerHTML = `
     <div class="stack">
-      <!-- Quick Action Bar 1-Klik (Paduan Hijau & Biru + Logo LGS GRAFIS) -->
-      <div class="card" style="background:linear-gradient(135deg,#062f4f 0%,#0284c7 52%,#059669 100%);color:#fff;border:none;">
+      <!-- Quick Action Bar 1-Klik (Adaptif Mengikuti Tema Aktif) -->
+      <div class="card hero-banner-card">
         <div class="row-between">
           <div class="row" style="gap:14px;">
             <img src="./icons/logo-lgs.jpg" onerror="this.src='./icons/logo-fallback.svg'" class="lgs-logo-circle" alt="LGS GRAFIS" width="56" height="56" />
             <div>
-              <div style="font-size:11.5px;color:#a7f3d0;font-weight:700;text-transform:uppercase;letter-spacing:0.7px;">Pusat Kendali 1-Klik • ${state.settings.companyName}</div>
+              <div style="font-size:11.5px;color:rgba(255,255,255,0.82);font-weight:700;text-transform:uppercase;letter-spacing:0.7px;">Pusat Kendali 1-Klik • ${state.settings.companyName}</div>
               <h2 style="font-size:21px;font-weight:800;margin-top:2px;">Selamat Datang, ${ctx.activeUser.label}</h2>
-              <p style="font-size:12.5px;color:#e0f2fe;margin-top:2px;">Kelola karyawan &amp; akun login, absensi GPS selfie, omset live 2 studio, payroll, dan orderan Yasin.</p>
+              <p style="font-size:12.5px;color:rgba(255,255,255,0.86);margin-top:2px;">Kelola karyawan &amp; akun login, absensi GPS selfie, omset live 2 studio, payroll, dan orderan Yasin.</p>
             </div>
           </div>
           <div class="row">
-            <button class="btn btn-sm" style="background:#fff;color:#063954;" data-nav="arusKas">📒 Buku Kas Umum</button>
+            <button class="btn btn-sm" style="background:#fff;color:var(--primary-hover);font-weight:700;" data-nav="arusKas">📒 Buku Kas Umum</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border-color:rgba(255,255,255,0.32);" data-nav="karyawan">👥 Karyawan</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border-color:rgba(255,255,255,0.32);" data-nav="absensi">📋 Rekap Absensi</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border-color:rgba(255,255,255,0.32);" data-nav="pesanan">📦 Orderan</button>

@@ -467,17 +467,17 @@ export function renderArusKas(container, ctx) {
     container.innerHTML = `
       <div class="stack">
         <!-- Header Status Real-Time + Tombol Input Cepat -->
-        <div class="card" style="background:linear-gradient(135deg,#062f4f 0%,#0369a1 52%,#059669 100%);color:#fff;border:none;">
+        <div class="card hero-banner-card">
           <div class="row-between" style="gap:12px;">
             <div>
               <div class="row" style="gap:8px;margin-bottom:4px;">
                 <span id="cfRealtimeSlot">${getRealtimeBadgeHtml()}</span>
-                <span style="font-size:11.5px;color:#d1fae5;font-weight:600;">Periode ${monthFilter}</span>
+                <span style="font-size:11.5px;color:rgba(255,255,255,0.85);font-weight:600;">Periode ${monthFilter}</span>
               </div>
               <h2 style="font-size:20px;font-weight:800;margin:0;">
                 ${isAdmin ? '📒 Buku Kas Umum — Real-Time (Karyawan + Admin)' : '🧾 Input Setoran & Pengeluaran Operasional'}
               </h2>
-              <p style="font-size:12px;color:#e0f2fe;margin-top:3px;">
+              <p style="font-size:12px;color:rgba(255,255,255,0.86);margin-top:3px;">
                 ${
                   isAdmin
                     ? 'Pencatatan Debet (Masuk), Kredit (Keluar), dan Saldo Berjalan otomatis dari Omset Live Shopee & TikTok, Lembur, Kasbon, Bonus, serta inputan Kas Karyawan & Admin.'

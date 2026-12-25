@@ -4,15 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0b6e75" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="LGS GRAFIS" />
+  <meta name="format-detection" content="telephone=no" />
   <title>LGS GRAFIS — Payroll, Absensi GPS &amp; Orderan</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" href="./icons/logo-lgs.jpg" type="image/jpeg" />
-  <link rel="apple-touch-icon" href="./icons/logo-lgs.jpg" />
+  <link rel="icon" href="./icons/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="167x167" href="./icons/apple-touch-icon-167.png" />
+  <link rel="apple-touch-icon" sizes="152x152" href="./icons/apple-touch-icon-152.png" />
+  <link rel="apple-touch-icon" sizes="120x120" href="./icons/apple-touch-icon-120.png" />
+  <script>
+    // Terapkan tema tersimpan sebelum halaman digambar agar tidak berkedip
+    (function () {
+      try {
+        var savedTheme = localStorage.getItem('lgs_app_theme_v1');
+        if (savedTheme) {
+          document.documentElement.setAttribute('data-theme', savedTheme);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="./css/styles.css?v=19" />
+  <link rel="stylesheet" href="./css/styles.css?v=20" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 </head>
 <body>
@@ -77,6 +94,7 @@
           </div>
         </div>
         <div class="topbar-right">
+          <button id="btnQuickTheme" class="btn btn-secondary btn-sm hidden" title="Ubah Tema Tampilan Aplikasi">🎨 Tema</button>
           <span id="onlineBadge" class="status-pill status-online">● Online</span>
           <button id="btnQuickAbsen" class="btn btn-primary btn-sm">📸 Absen Cepat</button>
         </div>
@@ -104,6 +122,21 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
+  <!-- Banner Panduan Install PWA khusus iPhone / iPad (otomatis tersembunyi jika sudah terinstall) -->
+  <div id="iosInstallBanner" class="ios-install-banner hidden" role="region" aria-label="Install Aplikasi di iPhone">
+    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+      <img src="./icons/apple-touch-icon.png" alt="LGS GRAFIS" width="40" height="40" style="border-radius:10px;flex-shrink:0;" />
+      <div style="min-width:0;">
+        <div style="font-weight:800;font-size:13px;line-height:1.2;">Pasang LGS GRAFIS di iPhone</div>
+        <div id="iosBannerSub" style="font-size:11.5px;color:var(--text-muted);line-height:1.3;">Ketuk Share (⬆️) → Tambah ke Layar Utama</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <button type="button" id="btnIosBannerGuide" class="btn btn-primary btn-xs">📲 Cara Pasang</button>
+      <button type="button" id="btnIosBannerClose" class="icon-btn" style="width:28px;height:28px;font-size:13px;" aria-label="Tutup">✕</button>
+    </div>
+  </div>
+
   <script>
     // Tangkap event beforeinstallprompt SEBELUM modul JS selesai dimuat agar tidak terlewat
     window.__lgsDeferredPrompt = null;
@@ -125,6 +158,6 @@
         '</div></div>';
     }
   </script>
-  <script type="module" src="./js/app.js?v=19"></script>
+  <script type="module" src="./js/app.js?v=20"></script>
 </body>
 </html>

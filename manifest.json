@@ -3,15 +3,22 @@
   "short_name": "LGS GRAFIS",
   "description": "Aplikasi PWA Absensi Selfie GPS, Payroll Percetakan & Live Streamer, serta Rekap Pesanan LGS GRAFIS",
   "id": "/",
-  "start_url": "/index.html",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait-primary",
   "background_color": "#06283d",
   "theme_color": "#0b6e75",
   "lang": "id-ID",
   "categories": ["business", "productivity"],
   "icons": [
+    {
+      "src": "/icons/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",

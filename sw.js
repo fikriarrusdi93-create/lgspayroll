@@ -1,14 +1,17 @@
-const CACHE_NAME = 'lgs-payroll-v19';
+const CACHE_NAME = 'lgs-payroll-v20';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
+  './apple-touch-icon.png',
   './css/styles.css',
   './icons/logo-lgs.jpg',
+  './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/logo-fallback.svg',
   './js/config.js',
+  './js/themes.js',
   './js/supabaseClient.js',
   './js/app.js',
   './js/store.js',
@@ -53,6 +56,26 @@ self.addEventListener('fetch', (event) => {
   const reqUrl = new URL(event.request.url);
   if (reqUrl.origin !== self.location.origin) return;
 
+  // Navigasi halaman (termasuk saat iOS membuka PWA dari Layar Utama)
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.status === 200 && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+          }
+          return res;
+        })
+        .catch(() =>
+          caches
+            .match(event.request, { ignoreSearch: true })
+            .then((hit) => hit || caches.match('./index.html', { ignoreSearch: true }))
+        )
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {
@@ -62,6 +85,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });

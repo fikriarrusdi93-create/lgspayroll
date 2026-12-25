@@ -27,6 +27,12 @@
       ]
     },
     {
+      "source": "/(apple-touch-icon\\.png|icons/.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400" }
+      ]
+    },
+    {
       "source": "/(js|css)/(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, must-revalidate" }

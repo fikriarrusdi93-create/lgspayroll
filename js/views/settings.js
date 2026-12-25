@@ -5,7 +5,9 @@
 import {
   getState,
   isCloudMode,
+  PERCETAKAN_LOCKED_SCHEDULE,
   saveCompanySettingsRecord,
+  saveAppThemeSetting,
   resetDemoData,
   exportDatabaseJSON,
   importDatabaseJSON
@@ -18,6 +20,7 @@ import {
   createInteractiveMap
 } from '../geo.js';
 import { triggerDownload } from '../export.js';
+import { APP_THEMES, applyAppTheme, getActiveThemeId } from '../themes.js';
 
 let settingsMapCtrl = null;
 
@@ -34,6 +37,7 @@ export function renderSettings(container, ctx) {
     const shifts = s.live.shifts;
     const sbCfg = getSupabaseConfig();
     const cloud = isCloudMode();
+    const currentThemeId = s.appTheme || getActiveThemeId();
     let isLocationLocked = Boolean(s.officeLocationLocked) || isReadOnly;
 
     const lockedAtText = s.officeLockedAt
@@ -57,6 +61,61 @@ export function renderSettings(container, ctx) {
                 ? `Terhubung ke <strong>Supabase Cloud</strong> (${sbCfg.url}). Akun <strong>Owner bebas dibuka dari tempat lain &amp; perangkat lain</strong> tanpa memindahkan titik pusat GPS absensi karyawan.`
                 : `Mode <strong>Demo Lokal (Browser)</strong>.`
             }
+          </div>
+        </div>
+
+        <!-- PEMILIH TEMA TAMPILAN APLIKASI (LANGSUNG BERUBAH) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🎨 Tema Tampilan Aplikasi</div>
+              <div class="card-sub">
+                ${
+                  isReadOnly
+                    ? 'Mode pantau hanya-baca: tema tampilan hanya dapat diubah oleh Owner/Admin.'
+                    : 'Klik salah satu tema di bawah untuk langsung mengubah tampilan seluruh aplikasi (otomatis tersimpan ke browser &amp; sinkron ke semua perangkat).'
+                }
+              </div>
+            </div>
+            <span class="badge badge-blue">✨ ${APP_THEMES.find((t) => t.id === currentThemeId)?.name || 'Ocean Emerald'}</span>
+          </div>
+
+          <div class="theme-grid">
+            ${APP_THEMES.map((t) => {
+              const isSelected = t.id === currentThemeId;
+              return `
+                <button
+                  type="button"
+                  class="theme-card ${isSelected ? 'active' : ''}"
+                  data-theme-pick="${t.id}"
+                  ${isReadOnly ? 'disabled' : ''}
+                >
+                  <div class="theme-preview-box" style="background:${t.preview.bg};">
+                    <div class="theme-preview-sidebar" style="background:${t.preview.sidebar};">
+                      <span class="theme-dot" style="background:${t.preview.primary};"></span>
+                      <span class="theme-dot" style="background:${t.preview.accent};"></span>
+                    </div>
+                    <div class="theme-preview-main">
+                      <div class="theme-preview-bar" style="background:linear-gradient(90deg, ${t.preview.primary}, ${t.preview.accent});"></div>
+                      <div class="theme-preview-cards">
+                        <span style="background:${t.preview.surface};"></span>
+                        <span style="background:${t.preview.surface};"></span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="theme-card-meta">
+                    <div class="row-between" style="gap:6px;">
+                      <strong class="theme-card-name">${t.name}</strong>
+                      <span class="badge ${isSelected ? 'badge-green' : 'badge-slate'}" style="font-size:10px;">
+                        ${isSelected ? '✓ Aktif' : t.badge}
+                      </span>
+                    </div>
+                    <div class="theme-card-tagline">${t.tagline}</div>
+                    <div class="theme-card-desc">${t.description}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
 
@@ -114,7 +173,7 @@ export function renderSettings(container, ctx) {
 
             <!-- Peta Interaktif Pilih Titik Kantor -->
             <div id="settingsOfficeMap" class="live-map-box tall" style="margin-bottom:10px;"></div>
-            <div id="officeAddrPreview" style="font-size:12.5px;font-weight:600;color:#063954;margin-bottom:12px;">
+            <div id="officeAddrPreview" style="font-size:12.5px;font-weight:600;color:var(--text);margin-bottom:12px;">
               🏢 Memuat alamat titik kantor...
             </div>
 
@@ -166,21 +225,33 @@ export function renderSettings(container, ctx) {
               <div class="card-header">
                 <div>
                   <div class="card-title">🖨️ Pengaturan Percetakan &amp; Tarif Lembur</div>
-                  <div class="card-sub">Pulang minimal 15:00 s/d maks 17:00 (lewat 17:00 → Auto ½ Hari)</div>
+                  <div class="card-sub">Jadwal Absen Percetakan dikunci permanen: Masuk ≥ 07:00 • Pulang 15:00–17:00</div>
+                </div>
+                <span class="badge badge-green">🔒 Jadwal Dikunci</span>
+              </div>
+              <div class="alert alert-info" style="margin-bottom:12px;font-size:12px;">
+                <span>🔒</span>
+                <div>
+                  <strong>Aturan Jam Percetakan Terkunci:</strong>
+                  Absen Masuk dibuka mulai <strong>07:00</strong>, Absen Pulang baru bisa setelah <strong>15:00</strong> sampai batas <strong>17:00</strong>.
+                  Lewat <strong>17:00</strong> belum absen pulang → aplikasi <strong>otomatis absen sendiri</strong> &amp; tercatat <strong>½ Hari</strong> (memotong 0,5 hari gaji).
                 </div>
               </div>
               <div class="form-grid">
                 <div class="form-group">
-                  <label class="form-label">Jam Masuk Percetakan</label>
-                  <input type="time" id="setPStart" class="form-control" value="${s.percetakan.startTime}" />
+                  <label class="form-label">Jam Masuk Percetakan 🔒</label>
+                  <input type="time" id="setPStart" class="form-control" value="${PERCETAKAN_LOCKED_SCHEDULE.startTime}" disabled />
+                  <div class="form-hint">Dikunci: mulai pukul 07:00 pagi</div>
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Jam Pulang Minimal</label>
-                  <input type="time" id="setPMinOut" class="form-control" value="${s.percetakan.minOutTime}" />
+                  <label class="form-label">Jam Pulang Minimal 🔒</label>
+                  <input type="time" id="setPMinOut" class="form-control" value="${PERCETAKAN_LOCKED_SCHEDULE.minOutTime}" disabled />
+                  <div class="form-hint">Dikunci: baru bisa setelah 15:00</div>
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Batas Maksimal Absen Pulang (→ Auto ½ Hari)</label>
-                  <input type="time" id="setPMaxOut" class="form-control" value="${s.percetakan.maxOutTime || '17:00'}" />
+                  <label class="form-label">Batas Absen Pulang (→ Auto ½ Hari) 🔒</label>
+                  <input type="time" id="setPMaxOut" class="form-control" value="${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}" disabled />
+                  <div class="form-hint">Dikunci: lewat 17:00 auto-absen ½ hari</div>
                 </div>
                 <div class="form-group">
                   <label class="form-label">Pembagi Hari Kerja / Bulan</label>
@@ -318,8 +389,30 @@ export function renderSettings(container, ctx) {
       }
     });
 
+    // Pilih Tema Aplikasi 1-Klik oleh Admin
+    container.querySelectorAll('[data-theme-pick]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (isReadOnly) return;
+        const themeId = btn.getAttribute('data-theme-pick');
+        const applied = applyAppTheme(themeId, { persistLocal: true });
+        try {
+          const res = await saveAppThemeSetting(applied.id);
+          ctx.toast(
+            res?.migrationNeeded
+              ? `🎨 Tema "${applied.name}" aktif! Jalankan file supabase/add_locked_schedule_and_themes.sql di Supabase agar tema otomatis sinkron ke semua HP karyawan.`
+              : `🎨 Tema "${applied.name}" berhasil diterapkan & disimpan!`,
+            res?.migrationNeeded ? 'warn' : 'success'
+          );
+          draw();
+        } catch (err) {
+          ctx.toast(err.message || 'Gagal menyimpan tema ke server.', 'error');
+        }
+      });
+    });
+
     function buildUpdatedSettings(lockOverride = null) {
       const updated = structuredClone(s);
+      updated.appTheme = getActiveThemeId();
       updated.officeLabel = (labelIn?.value || '').trim() || s.officeLabel || 'Kantor Pusat LGS GRAFIS';
       updated.officeLat = Number(latIn.value) || s.officeLat;
       updated.officeLng = Number(lngIn.value) || s.officeLng;
@@ -334,9 +427,11 @@ export function renderSettings(container, ctx) {
       updated.checkoutToleranceHours = Number(container.querySelector('#setTolerance').value) || 2;
       updated.workDaysPerMonth = Number(container.querySelector('#setWorkDays').value) || 26;
 
-      updated.percetakan.startTime = container.querySelector('#setPStart').value || '07:30';
-      updated.percetakan.minOutTime = container.querySelector('#setPMinOut').value || '15:00';
-      updated.percetakan.maxOutTime = container.querySelector('#setPMaxOut').value || '17:00';
+      // Jadwal Percetakan dikunci permanen (07:00, 15:00, 17:00)
+      updated.percetakan.startTime = PERCETAKAN_LOCKED_SCHEDULE.startTime;
+      updated.percetakan.minOutTime = PERCETAKAN_LOCKED_SCHEDULE.minOutTime;
+      updated.percetakan.maxOutTime = PERCETAKAN_LOCKED_SCHEDULE.maxOutTime;
+      updated.percetakan.scheduleLocked = true;
       updated.percetakan.hardCoverRatePerPcs = Number(container.querySelector('#setHardRate').value) || 0;
       updated.percetakan.softCoverRatePerPcs = Number(container.querySelector('#setSoftRate').value) || 0;
       updated.percetakan.hourlyOvertimeRate = Number(container.querySelector('#setPHourRate').value) || 0;

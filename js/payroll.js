@@ -8,7 +8,7 @@
  * - Lembur (APPROVED) & Bonus/Lain-lain Owner menambah gaji; Pinjaman aktif otomatis memotong gaji.
  */
 
-import { getState } from './store.js';
+import { getState, getCheckoutDeadlineDate } from './store.js';
 
 export function getDateRangeForPeriod(monthStr, periodType = 'FULL') {
   const [y, m] = monthStr.split('-').map(Number);
@@ -66,15 +66,22 @@ export function calculateEmployeePayroll(emp, monthStr, periodType = 'FULL') {
     (a) => a.employeeId === emp.id && a.date >= range.start && a.date <= range.end
   );
 
-  // Hitung per tanggal unik agar tidak dobel jika ada 2 sesi di hari yang sama saat pengujian
+  // Hitung per tanggal unik (jika melewati batas pulang 17:00 / toleransi shift, otomatis dihitung ½ Hari)
+  const now = new Date();
   const dayMap = new Map();
   attList.forEach((a) => {
     const prev = dayMap.get(a.date);
-    const weight = a.dayWeight === 0.5 || a.autoCheckout ? 0.5 : 1;
-    if (!prev || weight > prev.weight) {
+    const expiredOpenSession = Boolean(a.checkInTime && !a.checkOutTime && now > getCheckoutDeadlineDate(a));
+    const isHalfDay =
+      a.dayWeight === 0.5 ||
+      a.autoCheckout ||
+      a.status === 'SETENGAH_HARI' ||
+      expiredOpenSession;
+    const weight = isHalfDay ? 0.5 : 1;
+    if (!prev || weight < prev.weight) {
       dayMap.set(a.date, {
         weight,
-        workingNow: !a.checkOutTime
+        workingNow: !a.checkOutTime && !expiredOpenSession
       });
     }
   });

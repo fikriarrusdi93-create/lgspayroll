@@ -1,13 +1,23 @@
 /**
  * Store Data LGS GRAFIS — Dual Mode (Supabase Cloud Postgres + Fallback Demo Lokal)
- * Aturan Absen Pulang:
- * - Percetakan: Masuk 07:30, Pulang minimal 15:00, Maksimal 17:00.
- *   Jika lewat 17:00 tidak absen pulang -> Auto-Checkout otomatis & tercatat ½ Hari (0.5).
- * - Live Media Sosial (LGS GRAFIS & NAYLLA ID): 3 Shift @ 6 jam, toleransi maksimal 2 jam
- *   setelah jam selesai shift -> jika tidak absen pulang, Auto-Checkout otomatis & tercatat ½ Hari (0.5).
+ * Aturan Absen Percetakan (DIKUNCI SISTEM):
+ * - Absen Masuk: baru bisa dilakukan mulai pukul 07:00 pagi (s/d 17:00).
+ * - Absen Pulang: baru bisa dilakukan setelah lewat pukul 15:00, batas maksimal pukul 17:00.
+ * - Jika belum absen pulang setelah pukul 17:00 -> Auto-Checkout otomatis & tercatat ½ Hari (0.5)
+ *   yang otomatis memotong perhitungan gaji di hari tersebut.
+ * Aturan Live Media Sosial (LGS GRAFIS & NAYLLA ID):
+ * - 3 Shift @ 6 jam, toleransi maksimal 2 jam setelah jam selesai shift -> jika tidak absen pulang,
+ *   Auto-Checkout otomatis & tercatat ½ Hari (0.5).
  */
 
 import { getSupabaseClient, uploadSelfieDataUrl } from './supabaseClient.js';
+import { DEFAULT_THEME_ID, getSavedLocalTheme } from './themes.js';
+
+export const PERCETAKAN_LOCKED_SCHEDULE = Object.freeze({
+  startTime: '07:00',
+  minOutTime: '15:00',
+  maxOutTime: '17:00'
+});
 
 const STORAGE_KEY = 'lgs_grafis_payroll_db_v3';
 
@@ -75,10 +85,20 @@ export function formatRupiah(num) {
   return 'Rp ' + n.toLocaleString('id-ID');
 }
 
+export function formatLocalTimeHHMM(isoStr) {
+  if (!isoStr) return '-';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) {
+    return String(isoStr).slice(11, 16) || '-';
+  }
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 function createInitialData() {
   return {
     settings: {
       companyName: 'LGS GRAFIS',
+      appTheme: getSavedLocalTheme() || DEFAULT_THEME_ID,
       officeLabel: 'Kantor Pusat LGS GRAFIS',
       officeLat: -6.917464,
       officeLng: 107.619123,
@@ -91,9 +111,10 @@ function createInitialData() {
       checkoutToleranceHours: 2,
       workDaysPerMonth: 26,
       percetakan: {
-        startTime: '07:30',
-        minOutTime: '15:00',
-        maxOutTime: '17:00',
+        startTime: PERCETAKAN_LOCKED_SCHEDULE.startTime,
+        minOutTime: PERCETAKAN_LOCKED_SCHEDULE.minOutTime,
+        maxOutTime: PERCETAKAN_LOCKED_SCHEDULE.maxOutTime,
+        scheduleLocked: true,
         payCycle: 'BIWEEKLY',
         hardCoverRatePerPcs: 500,
         softCoverRatePerPcs: 5,
@@ -160,12 +181,16 @@ function loadLocalState() {
       return seed;
     }
     const parsed = JSON.parse(raw);
-    // Migrasi kecil bila masih ada normalOutTime lama
-    if (parsed?.settings?.percetakan && !parsed.settings.percetakan.maxOutTime) {
-      parsed.settings.percetakan.maxOutTime = parsed.settings.percetakan.normalOutTime || '17:00';
+    // Kunci aturan jam Percetakan: Masuk >= 07:00, Pulang 15:00 - 17:00
+    if (parsed?.settings?.percetakan) {
+      parsed.settings.percetakan.startTime = PERCETAKAN_LOCKED_SCHEDULE.startTime;
+      parsed.settings.percetakan.minOutTime = PERCETAKAN_LOCKED_SCHEDULE.minOutTime;
+      parsed.settings.percetakan.maxOutTime = PERCETAKAN_LOCKED_SCHEDULE.maxOutTime;
+      parsed.settings.percetakan.scheduleLocked = true;
     }
-    // Migrasi kecil bila belum ada pengaturan geofence 1km / anti-fake GPS
+    // Migrasi kecil bila belum ada pengaturan geofence 1km / anti-fake GPS / tema
     if (parsed?.settings) {
+      if (!parsed.settings.appTheme) parsed.settings.appTheme = getSavedLocalTheme() || DEFAULT_THEME_ID;
       if (parsed.settings.officeLabel === undefined) parsed.settings.officeLabel = 'Kantor Pusat LGS GRAFIS';
       if (parsed.settings.officeLocationLocked === undefined) parsed.settings.officeLocationLocked = false;
       if (parsed.settings.officeLockedAt === undefined) parsed.settings.officeLockedAt = null;
@@ -262,6 +287,7 @@ function mapSettingsFromRow(r) {
   if (!r) return def;
   return {
     companyName: r.company_name || def.companyName,
+    appTheme: r.app_theme || getSavedLocalTheme() || DEFAULT_THEME_ID,
     officeLabel: r.office_label || def.officeLabel,
     officeLat: Number(r.office_lat ?? def.officeLat),
     officeLng: Number(r.office_lng ?? def.officeLng),
@@ -274,9 +300,10 @@ function mapSettingsFromRow(r) {
     checkoutToleranceHours: Number(r.live_checkout_tolerance_hours ?? 2),
     workDaysPerMonth: Number(r.work_days_per_month ?? 26),
     percetakan: {
-      startTime: r.percetakan_start_time || '07:30',
-      minOutTime: r.percetakan_min_out_time || '15:00',
-      maxOutTime: r.percetakan_max_out_time || '17:00',
+      startTime: PERCETAKAN_LOCKED_SCHEDULE.startTime,
+      minOutTime: PERCETAKAN_LOCKED_SCHEDULE.minOutTime,
+      maxOutTime: PERCETAKAN_LOCKED_SCHEDULE.maxOutTime,
+      scheduleLocked: true,
       payCycle: r.percetakan_pay_cycle || 'BIWEEKLY',
       hardCoverRatePerPcs: Number(r.percetakan_hard_cover_rate ?? 500),
       softCoverRatePerPcs: Number(r.percetakan_soft_cover_rate ?? 5),
@@ -822,8 +849,24 @@ export async function clearAllNonAdminEmployees() {
 
 export async function createAttendanceCheckIn({ employee, date, shiftId, location, photoDataUrl, note }) {
   assertWritable();
-  const nowIso = new Date().toISOString();
-  const effectiveMode = isLiveEmployee(employee) ? 'LIVE' : employee.mode;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const effectiveMode = isLiveEmployee(employee) ? 'LIVE' : 'PERCETAKAN';
+
+  // Kunci ketat aturan absensi Percetakan (tidak dapat dilewati dari sisi klien)
+  if (effectiveMode === 'PERCETAKAN') {
+    const lockCheck = getPercetakanCheckInStatus(date, now);
+    if (!lockCheck.allowed) {
+      throw new Error(lockCheck.reason);
+    }
+    const alreadyToday = state.attendance.find(
+      (a) => a.employeeId === employee.id && a.date === date
+    );
+    if (alreadyToday) {
+      throw new Error('🔒 Absensi Percetakan untuk tanggal hari ini sudah tercatat. Tidak dapat absen masuk dua kali dalam sehari.');
+    }
+  }
+
   if (cloudMode) {
     const sb = getSupabaseClient();
     const photoPath = await uploadSelfieDataUrl(photoDataUrl, currentAuthUid || employee.id, 'masuk');
@@ -884,11 +927,34 @@ export async function completeAttendanceCheckOut({
   extraNote
 }) {
   assertWritable();
-  const nowIso = new Date().toISOString();
-  const mergedNote = extraNote ? (session.note ? `${session.note} | ${extraNote}` : extraNote) : session.note;
-  const dayWeight = passedDeadline ? 0.5 : 1;
-  const status = passedDeadline ? 'SETENGAH_HARI' : 'HADIR';
-  const effectiveMode = liveRevenue || isLiveEmployee(session) ? 'LIVE' : session.mode;
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const effectiveMode = liveRevenue || isLiveEmployee(session) ? 'LIVE' : 'PERCETAKAN';
+
+  // Kunci ketat aturan absen pulang Percetakan: baru dibuka setelah 15:00, batas 17:00 (lewat -> ½ Hari)
+  let effectivePassedDeadline = Boolean(passedDeadline);
+  let effectiveCheckOutIso = nowIso;
+  let penaltyNote = '';
+
+  if (effectiveMode === 'PERCETAKAN') {
+    const outStatus = getPercetakanCheckOutStatus(session, now);
+    if (outStatus.tooEarly) {
+      throw new Error(outStatus.reason);
+    }
+    if (outStatus.passedDeadline) {
+      effectivePassedDeadline = true;
+      effectiveCheckOutIso = getCheckoutDeadlineDate(session).toISOString();
+      penaltyNote = `Auto-absen sistem (melewati batas pulang ${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}) — tercatat ½ Hari`;
+    }
+  } else if (now > getCheckoutDeadlineDate(session)) {
+    effectivePassedDeadline = true;
+    penaltyNote = `Melewati batas toleransi pulang — tercatat ½ Hari`;
+  }
+
+  const combinedExtra = [extraNote, penaltyNote].filter(Boolean).join(' | ');
+  const mergedNote = combinedExtra ? (session.note ? `${session.note} | ${combinedExtra}` : combinedExtra) : session.note;
+  const dayWeight = effectivePassedDeadline ? 0.5 : 1;
+  const status = effectivePassedDeadline ? 'SETENGAH_HARI' : 'HADIR';
 
   if (cloudMode) {
     const sb = getSupabaseClient();
@@ -897,10 +963,10 @@ export async function completeAttendanceCheckOut({
       .from('attendance')
       .update({
         mode: effectiveMode,
-        check_out_time: nowIso,
+        check_out_time: effectiveCheckOutIso,
         check_out_loc: location,
         check_out_photo_path: photoPath,
-        auto_checkout: passedDeadline,
+        auto_checkout: effectivePassedDeadline,
         day_weight: dayWeight,
         status,
         shopee_revenue: liveRevenue ? liveRevenue.shopee : 0,
@@ -919,11 +985,11 @@ export async function completeAttendanceCheckOut({
   }
 
   session.mode = effectiveMode;
-  session.checkOutTime = nowIso;
+  session.checkOutTime = effectiveCheckOutIso;
   session.checkOutLoc = location;
   session.checkOutPhoto = photoDataUrl;
   session.liveRevenue = liveRevenue;
-  session.autoCheckout = passedDeadline;
+  session.autoCheckout = effectivePassedDeadline;
   session.dayWeight = dayWeight;
   session.status = status;
   session.note = mergedNote;
@@ -1385,6 +1451,13 @@ export async function deleteCashflowEntry(id) {
 
 export async function saveCompanySettingsRecord(s) {
   assertWritable();
+  // Pastikan aturan jam Percetakan selalu terkunci: 07:00, 15:00, 17:00
+  s.percetakan.startTime = PERCETAKAN_LOCKED_SCHEDULE.startTime;
+  s.percetakan.minOutTime = PERCETAKAN_LOCKED_SCHEDULE.minOutTime;
+  s.percetakan.maxOutTime = PERCETAKAN_LOCKED_SCHEDULE.maxOutTime;
+  s.percetakan.scheduleLocked = true;
+  if (!s.appTheme) s.appTheme = getSavedLocalTheme() || DEFAULT_THEME_ID;
+
   let migrationNeeded = false;
   if (cloudMode) {
     const sb = getSupabaseClient();
@@ -1395,9 +1468,9 @@ export async function saveCompanySettingsRecord(s) {
       geofence_radius_meters: s.geofenceRadiusMeters,
       enforce_geofence: s.enforceGeofence,
       work_days_per_month: s.workDaysPerMonth,
-      percetakan_start_time: s.percetakan.startTime,
-      percetakan_min_out_time: s.percetakan.minOutTime,
-      percetakan_max_out_time: s.percetakan.maxOutTime,
+      percetakan_start_time: PERCETAKAN_LOCKED_SCHEDULE.startTime,
+      percetakan_min_out_time: PERCETAKAN_LOCKED_SCHEDULE.minOutTime,
+      percetakan_max_out_time: PERCETAKAN_LOCKED_SCHEDULE.maxOutTime,
       percetakan_hard_cover_rate: s.percetakan.hardCoverRatePerPcs,
       percetakan_soft_cover_rate: s.percetakan.softCoverRatePerPcs,
       percetakan_hourly_overtime_rate: s.percetakan.hourlyOvertimeRate,
@@ -1415,13 +1488,21 @@ export async function saveCompanySettingsRecord(s) {
       block_fake_gps: s.blockFakeGps !== false,
       max_gps_accuracy_meters: Number(s.maxGpsAccuracyMeters) || 250
     };
+    const fullPayload = {
+      ...extendedPayload,
+      app_theme: s.appTheme
+    };
 
-    const { error } = await sb.from('company_settings').update(extendedPayload).eq('id', 1);
+    const { error } = await sb.from('company_settings').update(fullPayload).eq('id', 1);
     if (error) {
       const msg = String(error.message || '').toLowerCase();
       if (msg.includes('column') || error.code === 'PGRST204' || error.code === '42703') {
-        const fallback = await sb.from('company_settings').update(basePayload).eq('id', 1);
-        if (fallback.error) throw fallback.error;
+        // Coba tanpa app_theme dulu (jika kolom geofence sudah ada tapi app_theme belum dimigrasi)
+        const retryExt = await sb.from('company_settings').update(extendedPayload).eq('id', 1);
+        if (retryExt.error) {
+          const fallback = await sb.from('company_settings').update(basePayload).eq('id', 1);
+          if (fallback.error) throw fallback.error;
+        }
         migrationNeeded = true;
       } else {
         throw error;
@@ -1433,19 +1514,64 @@ export async function saveCompanySettingsRecord(s) {
   return { migrationNeeded };
 }
 
+export async function saveAppThemeSetting(themeId) {
+  assertWritable();
+  const nextSettings = structuredClone(state.settings);
+  nextSettings.appTheme = themeId || DEFAULT_THEME_ID;
+
+  let cloudSynced = !cloudMode;
+  let migrationNeeded = false;
+
+  if (cloudMode) {
+    const sb = getSupabaseClient();
+    const { error } = await sb
+      .from('company_settings')
+      .update({ app_theme: nextSettings.appTheme, updated_at: new Date().toISOString() })
+      .eq('id', 1);
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      if (msg.includes('column') || error.code === 'PGRST204' || error.code === '42703') {
+        migrationNeeded = true;
+      } else {
+        throw error;
+      }
+    } else {
+      cloudSynced = true;
+    }
+  }
+
+  state.settings = nextSettings;
+  saveState();
+  return { cloudSynced, migrationNeeded };
+}
+
 // ============================================================================
-// ATURAN DEADLINE AUTO-CHECKOUT
-// - Percetakan: Batas maksimal pulang mandiri = percetakan.maxOutTime (default 17:00)
+// ATURAN JADWAL & DEADLINE AUTO-CHECKOUT (DIKUNCI)
+// - Percetakan:
+//     * Absen Masuk: >= 07:00 (dan <= 17:00)
+//     * Absen Pulang: > 15:00 s/d 17:00
+//     * Lewat 17:00 belum absen pulang -> Auto-Checkout otomatis & ½ Hari (0.5)
 // - Live Media Sosial: Jam selesai shift + toleransi 2 jam
 // ============================================================================
 
+export function getPercetakanCheckInStartDate(dateISO) {
+  const [y, m, d] = String(dateISO || todayISO(0)).split('-').map(Number);
+  const [sh, sm] = PERCETAKAN_LOCKED_SCHEDULE.startTime.split(':').map(Number);
+  return new Date(y, m - 1, d, sh, sm, 0, 0);
+}
+
+export function getPercetakanMinOutDate(attRecord) {
+  const [y, m, d] = String(attRecord?.date || todayISO(0)).split('-').map(Number);
+  const [mh, mm] = PERCETAKAN_LOCKED_SCHEDULE.minOutTime.split(':').map(Number);
+  return new Date(y, m - 1, d, mh, mm, 0, 0);
+}
+
 export function getCheckoutDeadlineDate(attRecord) {
   const settings = state.settings;
-  const [y, m, d] = attRecord.date.split('-').map(Number);
+  const [y, m, d] = String(attRecord?.date || todayISO(0)).split('-').map(Number);
 
   if (attRecord.mode === 'PERCETAKAN') {
-    const maxOut = settings.percetakan.maxOutTime || '17:00';
-    const [mh, mm] = maxOut.split(':').map(Number);
+    const [mh, mm] = PERCETAKAN_LOCKED_SCHEDULE.maxOutTime.split(':').map(Number);
     return new Date(y, m - 1, d, mh, mm, 0, 0);
   }
 
@@ -1459,11 +1585,61 @@ export function getCheckoutDeadlineDate(attRecord) {
   return deadline;
 }
 
-export function getPercetakanMinOutDate(attRecord) {
-  const [y, m, d] = attRecord.date.split('-').map(Number);
-  const minOut = state.settings.percetakan.minOutTime || '15:00';
-  const [mh, mm] = minOut.split(':').map(Number);
-  return new Date(y, m - 1, d, mh, mm, 0, 0);
+export function getPercetakanCheckInStatus(dateISO = todayISO(0), now = new Date()) {
+  const startDt = getPercetakanCheckInStartDate(dateISO);
+  const endDt = getCheckoutDeadlineDate({ date: dateISO, mode: 'PERCETAKAN' });
+  const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  if (now < startDt) {
+    return {
+      allowed: false,
+      state: 'TOO_EARLY',
+      reason: `🔒 Absen Masuk Percetakan baru bisa dilakukan mulai pukul ${PERCETAKAN_LOCKED_SCHEDULE.startTime} pagi (saat ini pukul ${nowHHMM}).`
+    };
+  }
+  if (now > endDt) {
+    return {
+      allowed: false,
+      state: 'CLOSED',
+      reason: `🔒 Batas jam absen Percetakan hari ini (${PERCETAKAN_LOCKED_SCHEDULE.startTime} – ${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}) telah berakhir.`
+    };
+  }
+  return { allowed: true, state: 'OPEN', reason: '' };
+}
+
+export function getPercetakanCheckOutStatus(attRecord, now = new Date()) {
+  if (!attRecord || attRecord.mode !== 'PERCETAKAN') {
+    return { allowed: true, tooEarly: false, passedDeadline: false, state: 'OPEN', reason: '' };
+  }
+  const minOutDt = getPercetakanMinOutDate(attRecord);
+  const maxOutDt = getCheckoutDeadlineDate(attRecord);
+  const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  if (now < minOutDt) {
+    return {
+      allowed: false,
+      tooEarly: true,
+      passedDeadline: false,
+      state: 'TOO_EARLY',
+      reason: `🔒 Absen Pulang Percetakan baru bisa dilakukan setelah pukul ${PERCETAKAN_LOCKED_SCHEDULE.minOutTime} (saat ini pukul ${nowHHMM}). Batas absen pulang sampai pukul ${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}.`
+    };
+  }
+  if (now > maxOutDt) {
+    return {
+      allowed: false,
+      tooEarly: false,
+      passedDeadline: true,
+      state: 'EXPIRED',
+      reason: `⏰ Batas Absen Pulang Percetakan (${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}) telah lewat. Aplikasi otomatis melakukan absen pulang & mencatat kehadiran ½ Hari.`
+    };
+  }
+  return {
+    allowed: true,
+    tooEarly: false,
+    passedDeadline: false,
+    state: 'OPEN',
+    reason: ''
+  };
 }
 
 /**
@@ -1472,7 +1648,7 @@ export function getPercetakanMinOutDate(attRecord) {
  * - Di mode Lokal: memproses langsung di state lokal
  */
 export async function runAutoCheckoutEngine() {
-  assertWritable();
+  if (readOnlyMode) return 0;
   if (cloudMode) {
     const sb = getSupabaseClient();
     const { data, error } = await sb.rpc('run_auto_checkout');
@@ -1504,7 +1680,7 @@ export async function runAutoCheckoutEngine() {
         att.status = 'SETENGAH_HARI';
         const reason =
           att.mode === 'PERCETAKAN'
-            ? `Auto-absen sistem (tidak absen pulang sampai batas ${state.settings.percetakan.maxOutTime || '17:00'}) — tercatat ½ Hari`
+            ? `Auto-absen sistem (belum absen pulang sampai batas ${PERCETAKAN_LOCKED_SCHEDULE.maxOutTime}) — tercatat ½ Hari`
             : `Auto-absen sistem (melewati toleransi ${state.settings.checkoutToleranceHours} jam setelah shift) — tercatat ½ Hari`;
         att.note = (att.note ? att.note + ' | ' : '') + reason;
         updatedCount++;

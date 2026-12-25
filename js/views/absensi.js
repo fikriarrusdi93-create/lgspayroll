@@ -6,11 +6,14 @@ import {
   getState,
   todayISO,
   formatRupiah,
+  formatLocalTimeHHMM,
   getEmployeeById,
   isLiveEmployee,
   ensureMonthLoaded,
+  PERCETAKAN_LOCKED_SCHEDULE,
   getCheckoutDeadlineDate,
-  getPercetakanMinOutDate,
+  getPercetakanCheckInStatus,
+  getPercetakanCheckOutStatus,
   runAutoCheckoutEngine,
   createAttendanceCheckIn,
   completeAttendanceCheckOut
@@ -31,10 +34,15 @@ import { exportToExcel } from '../export.js';
 const cameraCtrl = new LiveCameraController();
 const liveWatcher = new LiveLocationWatcher();
 let activeMapCtrl = null;
+let scheduleWatchTimer = null;
 
 export function cleanupAbsensi() {
   cameraCtrl.stop();
   liveWatcher.stop();
+  if (scheduleWatchTimer) {
+    clearInterval(scheduleWatchTimer);
+    scheduleWatchTimer = null;
+  }
   if (activeMapCtrl) {
     activeMapCtrl.destroy();
     activeMapCtrl = null;
@@ -174,8 +182,8 @@ export function renderAbsensi(container, ctx) {
                                 <td>${a.date}</td>
                                 <td><strong>${e ? e.name : a.employeeId}</strong></td>
                                 <td>${a.division}${a.shiftId ? `<br/><span class="badge badge-purple">Shift ${a.shiftId}</span>` : ''}</td>
-                                <td>${a.checkInTime ? a.checkInTime.slice(11, 16) : '-'}</td>
-                                <td>${a.checkOutTime ? a.checkOutTime.slice(11, 16) : '-'}</td>
+                                <td>${formatLocalTimeHHMM(a.checkInTime)}</td>
+                                <td>${formatLocalTimeHHMM(a.checkOutTime)}</td>
                                 <td>${badge}</td>
                                 <td>${photosHtml}</td>
                                 <td style="font-size:12px;">${mapsLinkIn}${mapsLinkOut}</td>
@@ -258,8 +266,8 @@ export function renderAbsensi(container, ctx) {
               a.mode,
               a.division,
               a.shiftId ? `Shift ${a.shiftId}` : '-',
-              a.checkInTime ? a.checkInTime.slice(11, 16) : '-',
-              a.checkOutTime ? a.checkOutTime.slice(11, 16) : '-',
+              formatLocalTimeHHMM(a.checkInTime),
+              formatLocalTimeHHMM(a.checkOutTime),
               a.dayWeight,
               a.status,
               a.checkInLoc?.address || (a.checkInLoc ? `${a.checkInLoc.lat}, ${a.checkInLoc.lng}` : '-'),
@@ -274,6 +282,21 @@ export function renderAbsensi(container, ctx) {
     }
 
     drawAdminMonitoring();
+    if (!isReadOnly) {
+      const hasExpired = getState().attendance.some(
+        (a) => a.checkInTime && !a.checkOutTime && new Date() > getCheckoutDeadlineDate(a)
+      );
+      if (hasExpired) {
+        runAutoCheckoutEngine()
+          .then((count) => {
+            if (count > 0 && document.body.contains(container)) {
+              ctx.toast(`⏰ ${count} absensi melewati batas pulang otomatis tercatat ½ Hari.`, 'warn');
+              drawAdminMonitoring();
+            }
+          })
+          .catch(() => {});
+      }
+    }
     return;
   }
 
@@ -317,15 +340,45 @@ export function renderAbsensi(container, ctx) {
     const maxAccMeters = Number(settings.maxGpsAccuracyMeters || 250);
     const blockFakeGps = settings.blockFakeGps !== false;
 
-    const pMinOut = settings.percetakan.minOutTime || '15:00';
-    const pMaxOut = settings.percetakan.maxOutTime || '17:00';
+    const pStart = PERCETAKAN_LOCKED_SCHEDULE.startTime;
+    const pMinOut = PERCETAKAN_LOCKED_SCHEDULE.minOutTime;
+    const pMaxOut = PERCETAKAN_LOCKED_SCHEDULE.maxOutTime;
+    const now = new Date();
 
-    // Mode pengembangan: pengetatan jam pulang dilonggarkan agar bebas tes Masuk & Pulang kapan saja
-    const isPercetakanTooEarlyToCheckout = false;
+    // Kunci ketat jadwal Percetakan: Masuk >= 07:00, Pulang 15:00 - 17:00, lewat 17:00 -> Auto ½ Hari
+    const checkInStatus = !isLiveEmp && !isCheckOutMode
+      ? getPercetakanCheckInStatus(today, now)
+      : { allowed: true, state: 'OPEN', reason: '' };
+    const checkOutStatus = !isLiveEmp && isCheckOutMode
+      ? getPercetakanCheckOutStatus(openSession, now)
+      : { allowed: true, tooEarly: false, passedDeadline: false, state: 'OPEN', reason: '' };
+
+    const isAlreadyFinishedPercetakanToday = !isLiveEmp && !isCheckOutMode && finishedToday.length > 0;
+    const isSessionExpired = Boolean(openSession && now > getCheckoutDeadlineDate(openSession));
+    const isFormLocked =
+      !emp ||
+      isAlreadyFinishedPercetakanToday ||
+      (!isCheckOutMode && !checkInStatus.allowed) ||
+      (isCheckOutMode && !checkOutStatus.allowed) ||
+      isSessionExpired;
+
+    const lockReason = !emp
+      ? 'Belum ada karyawan aktif.'
+      : isAlreadyFinishedPercetakanToday
+      ? finishedToday[0].status === 'SETENGAH_HARI' || finishedToday[0].autoCheckout
+        ? `Absensi hari ini sudah ditutup otomatis oleh sistem pada batas ${pMaxOut} dengan status ½ Hari (memotong 0,5 hari gaji).`
+        : `Absensi hari ini sudah selesai (${formatLocalTimeHHMM(finishedToday[0].checkInTime)} – ${formatLocalTimeHHMM(finishedToday[0].checkOutTime)}).`
+      : !isCheckOutMode && !checkInStatus.allowed
+      ? checkInStatus.reason
+      : isCheckOutMode && !checkOutStatus.allowed
+      ? checkOutStatus.reason
+      : isSessionExpired
+      ? 'Batas waktu absen pulang telah lewat. Sistem sedang memproses Auto-Checkout ½ Hari...'
+      : '';
 
     const deadlineText = openSession
-      ? getCheckoutDeadlineDate(openSession).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      : '';
+      ? getCheckoutDeadlineDate(openSession).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false })
+      : pMaxOut;
 
     const historyRows = [...state.attendance]
       .filter((a) => (ctx.activeUser.role === 'EMPLOYEE' ? a.employeeId === emp?.id : true))
@@ -333,12 +386,17 @@ export function renderAbsensi(container, ctx) {
 
     container.innerHTML = `
       <div class="stack">
-        <div class="alert alert-info">
-          <span>🧪</span>
+        <div class="alert ${!isLiveEmp ? 'alert-info' : 'alert-info'}">
+          <span>${!isLiveEmp ? '🔒' : '🎥'}</span>
           <div>
-            <strong>Mode Uji Pengembangan Aktif:</strong>
-            Pengetatan jam pulang sementara <strong>dilonggarkan</strong> agar Anda bisa langsung mengetes <strong>Absen Masuk &amp; Absen Pulang kapan saja</strong>.
-            Karyawan yang berhalangan hadir juga dapat klik <strong>📝 Ajukan Izin / Tidak Masuk</strong>.
+            ${
+              !isLiveEmp
+                ? `<strong>Aturan Absen Percetakan (Dikunci Sistem):</strong>
+                   Absen Masuk dibuka mulai pukul <strong>${pStart} pagi</strong> • Absen Pulang baru bisa dilakukan setelah pukul <strong>${pMinOut}</strong> sampai batas pukul <strong>${pMaxOut}</strong>.
+                   Jika belum absen pulang setelah <strong>${pMaxOut}</strong>, aplikasi <strong>otomatis absen sendiri</strong> dan tercatat masuk <strong>½ Hari</strong> (otomatis memotong 0,5 hari gaji hari ini).`
+                : `<strong>Aturan Absen Live Media Sosial (${emp?.division || '-'}):</strong>
+                   3 Shift @ 6 jam • Toleransi pulang maksimal <strong>${settings.checkoutToleranceHours} jam</strong> setelah shift selesai (lewat batas → otomatis <strong>½ Hari</strong>). Absen pulang wajib foto Dashboard Hasil Live &amp; isi Omset.`
+            }
           </div>
         </div>
 
@@ -374,7 +432,7 @@ export function renderAbsensi(container, ctx) {
                 <div class="form-hint">
                   ${
                     !isLiveEmp
-                      ? `Jadwal Percetakan: Masuk ${settings.percetakan.startTime} • Pulang ${pMinOut} s/d maks ${pMaxOut}`
+                      ? `🔒 Jadwal Percetakan Terkunci: Masuk ≥ ${pStart} • Pulang ${pMinOut} s/d maks ${pMaxOut} (Lewat ${pMaxOut} → Auto ½ Hari)`
                       : `Jadwal Live (${emp?.division || '-'}): 3 Shift @ 6 jam • Absen Pulang wajib <strong>Kamera Belakang (foto Dashboard Hasil Live)</strong> &amp; isi Omset Shopee/TikTok`
                   }
                 </div>
@@ -384,21 +442,56 @@ export function renderAbsensi(container, ctx) {
 
             ${
               isCheckOutMode
-                ? `
-              <div class="alert alert-success">
-                <span>✅</span>
+                ? checkOutStatus.tooEarly
+                  ? `
+              <div class="alert alert-warn">
+                <span>🔒</span>
                 <div>
-                  Sudah <strong>Absen Masuk</strong> pada <strong>${openSession.checkInTime.slice(11, 16)}</strong>
-                  ${openSession.shiftId ? `(Shift ${openSession.shiftId})` : ''}.
-                  Anda dapat langsung melakukan <strong>Absen Pulang</strong> kapan saja (Mode Pengujian Pengembangan).
+                  Sudah <strong>Absen Masuk</strong> pukul <strong>${formatLocalTimeHHMM(openSession.checkInTime)}</strong>.<br/>
+                  <strong>Absen Pulang masih dikunci:</strong> baru dapat dilakukan setelah pukul <strong>${pMinOut}</strong> sampai batas pukul <strong>${pMaxOut}</strong>.
                 </div>
               </div>
             `
-                : finishedToday.length > 0 && !isLiveEmp
-                ? `
+                  : isSessionExpired || checkOutStatus.passedDeadline
+                  ? `
+              <div class="alert alert-danger">
+                <span>⏰</span>
+                <div>
+                  <strong>Batas Absen Pulang (${deadlineText}) Sudah Lewat!</strong><br/>
+                  Aplikasi sedang mencatat <strong>Auto-Absen Pulang</strong> dengan status <strong>½ Hari</strong> (memotong 0,5 hari gaji hari ini).
+                </div>
+              </div>
+            `
+                  : `
               <div class="alert alert-success">
                 <span>✅</span>
-                <div>Absensi hari ini sudah tercatat (${finishedToday[0].checkInTime.slice(11, 16)} – ${finishedToday[0].checkOutTime.slice(11, 16)}). Anda masih bisa mengetes absen sesi baru lagi.</div>
+                <div>
+                  Sudah <strong>Absen Masuk</strong> pada <strong>${formatLocalTimeHHMM(openSession.checkInTime)}</strong>
+                  ${openSession.shiftId ? `(Shift ${openSession.shiftId})` : ''}.
+                  Jendela <strong>Absen Pulang</strong> terbuka sampai batas maksimal pukul <strong>${deadlineText}</strong> (lewat ${deadlineText} otomatis tercatat ½ Hari).
+                </div>
+              </div>
+            `
+                : isAlreadyFinishedPercetakanToday
+                ? `
+              <div class="alert ${finishedToday[0].status === 'SETENGAH_HARI' || finishedToday[0].autoCheckout ? 'alert-danger' : 'alert-success'}">
+                <span>${finishedToday[0].status === 'SETENGAH_HARI' || finishedToday[0].autoCheckout ? '⚠️' : '✅'}</span>
+                <div>
+                  ${
+                    finishedToday[0].status === 'SETENGAH_HARI' || finishedToday[0].autoCheckout
+                      ? `<strong>Tercatat ½ Hari (Auto-Absen ${pMaxOut}):</strong> Masuk <strong>${formatLocalTimeHHMM(finishedToday[0].checkInTime)}</strong>, tidak absen pulang sampai batas <strong>${pMaxOut}</strong> sehingga sistem otomatis mencatat pulang <strong>½ Hari</strong> dan otomatis memotong perhitungan gaji hari ini.`
+                      : `<strong>Absensi Hari Ini Selesai:</strong> Masuk <strong>${formatLocalTimeHHMM(finishedToday[0].checkInTime)}</strong> – Pulang <strong>${formatLocalTimeHHMM(finishedToday[0].checkOutTime)}</strong> (1 Hari Penuh).`
+                  }
+                </div>
+              </div>
+            `
+                : !checkInStatus.allowed
+                ? `
+              <div class="alert alert-danger">
+                <span>🔒</span>
+                <div>
+                  <strong>Absen Masuk Dikunci:</strong> ${checkInStatus.reason}
+                </div>
               </div>
             `
                 : ''
@@ -429,7 +522,7 @@ export function renderAbsensi(container, ctx) {
               <!-- Peta Interaktif Leaflet -->
               <div id="absenLiveMap" class="live-map-box" style="margin-bottom:10px;"></div>
 
-              <div id="gpsAddressLine" style="font-size:12.5px;font-weight:600;color:#063954;margin-bottom:4px;">
+              <div id="gpsAddressLine" style="font-size:12.5px;font-weight:600;color:var(--text);margin-bottom:4px;">
                 📍 Mendeteksi lokasi sebenarnya perangkat Anda...
               </div>
               <div id="gpsDetailText" style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
@@ -441,8 +534,8 @@ export function renderAbsensi(container, ctx) {
               </div>
 
               <div class="row">
-                <button id="btnGetLocation" class="btn btn-primary btn-sm" ${!emp || (isPercetakanTooEarlyToCheckout && ctx.activeUser.role === 'EMPLOYEE') ? 'disabled' : ''}>🔒 Kunci Lokasi Perangkat</button>
-                <button id="btnRecalibrateGps" class="btn btn-secondary btn-sm">🔄 Kalibrasi Ulang</button>
+                <button id="btnGetLocation" class="btn btn-primary btn-sm" ${isFormLocked ? 'disabled' : ''}>${isFormLocked ? '🔒 Absen Terkunci' : '🔒 Kunci Lokasi Perangkat'}</button>
+                <button id="btnRecalibrateGps" class="btn btn-secondary btn-sm" ${isFormLocked ? 'disabled' : ''}>🔄 Kalibrasi Ulang</button>
                 <a id="btnOpenMaps" href="#" target="_blank" rel="noopener" class="btn btn-secondary btn-sm hidden">🗺️ Google Maps</a>
               </div>
             </div>
@@ -523,7 +616,7 @@ export function renderAbsensi(container, ctx) {
               <div id="liveOmsetPanel" class="omset-panel ${isCheckOutMode ? 'locked' : 'info-mode'}">
                 <div class="row-between" style="margin-bottom:8px;gap:8px;">
                   <div>
-                    <div style="font-weight:800;font-size:13.5px;color:#063954;">
+                    <div style="font-weight:800;font-size:13.5px;color:var(--text);">
                       🎥 Langkah 3: Omset Akhir Live (Shopee &amp; TikTok)
                     </div>
                     <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
@@ -661,8 +754,8 @@ export function renderAbsensi(container, ctx) {
                         <td>${a.date}</td>
                         <td><strong>${e ? e.name : a.employeeId}</strong></td>
                         <td>${a.division}${a.shiftId ? `<br/><span class="badge badge-purple">Shift ${a.shiftId}</span>` : ''}</td>
-                        <td>${a.checkInTime ? a.checkInTime.slice(11, 16) : '-'}</td>
-                        <td>${a.checkOutTime ? a.checkOutTime.slice(11, 16) : '-'}</td>
+                        <td>${formatLocalTimeHHMM(a.checkInTime)}</td>
+                        <td>${formatLocalTimeHHMM(a.checkOutTime)}</td>
                         <td>${badge}</td>
                         <td>${photosHtml}</td>
                         <td style="font-size:12px;">${mapsLinkIn}${mapsLinkOut}</td>
@@ -949,8 +1042,61 @@ export function renderAbsensi(container, ctx) {
       }
     });
 
+    // Jika ada sesi terbuka yang sudah melewati batas pulang (17:00 Percetakan / +2 jam Live), langsung auto-checkout!
+    if (isSessionExpired && !isReadOnly) {
+      runAutoCheckoutEngine()
+        .then((count) => {
+          if (count > 0 && document.body.contains(container)) {
+            ctx.toast(`⏰ Batas pulang telah lewat! ${count} absensi otomatis ditutup & tercatat ½ Hari.`, 'warn');
+            draw();
+          }
+        })
+        .catch(() => {});
+    }
+
+    // Pemantau jadwal otomatis setiap 15 detik: buka kunci di 07:00/15:00 & auto-checkout otomatis lewat 17:00
+    const initialLockStateKey = `${isCheckOutMode}_${checkInStatus.state}_${checkOutStatus.state}_${isSessionExpired}`;
+    scheduleWatchTimer = setInterval(async () => {
+      if (!document.body.contains(container)) {
+        clearInterval(scheduleWatchTimer);
+        scheduleWatchTimer = null;
+        return;
+      }
+      const tickNow = new Date();
+      if (openSession && tickNow > getCheckoutDeadlineDate(openSession) && !isReadOnly) {
+        try {
+          const count = await runAutoCheckoutEngine();
+          if (count > 0) {
+            ctx.toast(`⏰ Lewat batas pulang (${deadlineText})! Aplikasi otomatis absen pulang & mencatat ½ Hari.`, 'warn');
+            draw();
+            return;
+          }
+        } catch {
+          // ignore transient network issue
+        }
+      }
+      if (!isLiveEmp) {
+        const nextIn = !isCheckOutMode ? getPercetakanCheckInStatus(today, tickNow).state : 'OPEN';
+        const nextOut = isCheckOutMode ? getPercetakanCheckOutStatus(openSession, tickNow).state : 'OPEN';
+        const nextExpired = Boolean(openSession && tickNow > getCheckoutDeadlineDate(openSession));
+        const nextKey = `${isCheckOutMode}_${nextIn}_${nextOut}_${nextExpired}`;
+        if (nextKey !== initialLockStateKey) {
+          if (nextIn === 'OPEN' && checkInStatus.state === 'TOO_EARLY') {
+            ctx.toast('✅ Sudah pukul 07:00 — Absen Masuk Percetakan kini dibuka!', 'success');
+          } else if (nextOut === 'OPEN' && checkOutStatus.state === 'TOO_EARLY') {
+            ctx.toast('✅ Sudah pukul 15:00 — Absen Pulang Percetakan kini dibuka sampai 17:00!', 'success');
+          }
+          draw();
+        }
+      }
+    }, 15000);
+
     // STEP 1: Kunci Lokasi Perangkat Real-Time (Wajib verifikasi multi-sampel Anti-Fake GPS)
     btnGetLoc?.addEventListener('click', async () => {
+      if (isFormLocked) {
+        ctx.toast(lockReason || 'Absen sedang dikunci sesuai jadwal.', 'error');
+        return;
+      }
       btnGetLoc.disabled = true;
       btnGetLoc.textContent = '⏳ Memverifikasi GPS...';
       gpsPanel.className = 'gps-panel warn';
@@ -1065,6 +1211,10 @@ export function renderAbsensi(container, ctx) {
     });
 
     btnSubmit?.addEventListener('click', async () => {
+      if (isFormLocked) {
+        ctx.toast(lockReason || 'Absen sedang dikunci sesuai jadwal.', 'error');
+        return;
+      }
       if (!lockedLocation || !capturedPhotoDataUrl) {
         ctx.toast(
           requiresRearCamera
@@ -1076,7 +1226,33 @@ export function renderAbsensi(container, ctx) {
       }
 
       const empNow = getSelectedEmp();
+      const submitNow = new Date();
       const note = container.querySelector('#absenNote')?.value.trim() || '';
+
+      // Validasi ulang jam terkunci tepat saat tombol Simpan ditekan
+      if (!isLiveEmployee(empNow)) {
+        if (!isCheckOutMode) {
+          const recheckIn = getPercetakanCheckInStatus(today, submitNow);
+          if (!recheckIn.allowed) {
+            ctx.toast(recheckIn.reason, 'error');
+            draw();
+            return;
+          }
+        } else {
+          const recheckOut = getPercetakanCheckOutStatus(openSession, submitNow);
+          if (recheckOut.tooEarly) {
+            ctx.toast(recheckOut.reason, 'error');
+            draw();
+            return;
+          }
+          if (recheckOut.passedDeadline) {
+            ctx.toast(recheckOut.reason, 'warn');
+            await runAutoCheckoutEngine().catch(() => {});
+            draw();
+            return;
+          }
+        }
+      }
 
       btnSubmit.disabled = true;
       const origText = btnSubmit.textContent;
@@ -1105,8 +1281,7 @@ export function renderAbsensi(container, ctx) {
             };
           }
 
-          // Mode pengembangan: absen pulang manual selalu dicatat HADIR penuh kapan saja
-          const passedDeadline = false;
+          const passedDeadline = submitNow > getCheckoutDeadlineDate(openSession);
 
           await completeAttendanceCheckOut({
             session: openSession,
@@ -1117,7 +1292,12 @@ export function renderAbsensi(container, ctx) {
             extraNote: note
           });
 
-          ctx.toast('Absen Pulang berhasil disimpan!', 'success');
+          ctx.toast(
+            passedDeadline
+              ? '⏰ Melewati batas pulang — Absen Pulang dicatat ½ Hari (memotong 0,5 hari gaji).'
+              : '✅ Absen Pulang berhasil disimpan (1 Hari Penuh)!',
+            passedDeadline ? 'warn' : 'success'
+          );
         } else {
           const shiftId =
             isLiveEmployee(empNow) ? Number(container.querySelector('#absenShiftSelect')?.value || 1) : null;
@@ -1192,8 +1372,8 @@ export function renderAbsensi(container, ctx) {
             a.mode,
             a.division,
             a.shiftId ? `Shift ${a.shiftId}` : '-',
-            a.checkInTime ? a.checkInTime.slice(11, 16) : '-',
-            a.checkOutTime ? a.checkOutTime.slice(11, 16) : '-',
+            formatLocalTimeHHMM(a.checkInTime),
+            formatLocalTimeHHMM(a.checkOutTime),
             a.dayWeight,
             a.status,
             a.checkInLoc?.address || (a.checkInLoc ? `${a.checkInLoc.lat}, ${a.checkInLoc.lng}` : '-'),

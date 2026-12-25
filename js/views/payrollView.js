@@ -10,6 +10,8 @@ import {
   currentMonthISO,
   formatRupiah,
   ensureMonthLoaded,
+  getCheckoutDeadlineDate,
+  runAutoCheckoutEngine,
   savePayrollBonusRecord,
   updateLoanBalance
 } from '../store.js';
@@ -82,10 +84,10 @@ export function renderPayrollView(container, ctx) {
             <div class="kpi-hint">½ Hr: ${formatRupiah(sumHalf)} • Kasbon: ${formatRupiah(sumLoan)}</div>
           </div>
 
-          <div class="card" style="background:linear-gradient(135deg,#0369a1 0%,#059669 100%);color:#fff;border:none;">
-            <div class="kpi-label" style="color:#d1fae5;">Total Gaji Bersih</div>
+          <div class="card" style="background:var(--brand-gradient);color:#fff;border:none;">
+            <div class="kpi-label" style="color:rgba(255,255,255,0.85);">Total Gaji Bersih</div>
             <div class="kpi-value" style="font-size:21px;color:#fff;">${formatRupiah(sumNet)}</div>
-            <div class="kpi-hint" style="color:#e0f2fe;">${rows.length} karyawan</div>
+            <div class="kpi-hint" style="color:rgba(255,255,255,0.82);">${rows.length} karyawan</div>
           </div>
         </div>
 
@@ -180,9 +182,10 @@ export function renderPayrollView(container, ctx) {
                     </td>
                     <td class="num" style="color:${r.halfDayDeduction + r.loanDeduction > 0 ? 'var(--danger)' : 'var(--text-muted)'};">
                       ${r.halfDayDeduction + r.loanDeduction > 0 ? `- ${formatRupiah(r.halfDayDeduction + r.loanDeduction)}` : 'Rp 0'}
+                      ${r.halfDayDeduction > 0 ? `<div style="font-size:10.5px;color:var(--danger);font-weight:600;">½ Hari (${r.halfDays}×): −${formatRupiah(r.halfDayDeduction)}</div>` : ''}
                       ${r.totalRemainingLoan > 0 ? `<div style="font-size:10.5px;color:var(--text-muted);font-weight:500;">Kasbon: ${formatRupiah(r.loanDeduction)} (Sisa ${formatRupiah(r.totalRemainingLoan)})</div>` : ''}
                     </td>
-                    <td class="num" style="font-size:15px;color:#0369a1;">${formatRupiah(r.netPay)}</td>
+                    <td class="num" style="font-size:15px;color:var(--primary);">${formatRupiah(r.netPay)}</td>
                     <td>
                       <div class="row" style="gap:5px;flex-wrap:nowrap;">
                         <button class="btn btn-primary btn-xs" data-slip="${r.employee.id}">🧾 Slip</button>
@@ -449,4 +452,18 @@ export function renderPayrollView(container, ctx) {
   }
 
   draw();
+  if (!isReadOnly) {
+    const hasExpired = getState().attendance.some(
+      (a) => a.checkInTime && !a.checkOutTime && new Date() > getCheckoutDeadlineDate(a)
+    );
+    if (hasExpired) {
+      runAutoCheckoutEngine()
+        .then((count) => {
+          if (count > 0 && document.body.contains(container)) {
+            draw();
+          }
+        })
+        .catch(() => {});
+    }
+  }
 }
