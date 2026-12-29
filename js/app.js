@@ -31,14 +31,14 @@ import {
 import { isSupabaseConfigured } from './config.js';
 import { renderLoginScreen } from './views/login.js';
 import { renderDashboard } from './views/dashboard.js';
-import { renderAbsensi, cleanupAbsensi } from './views/absensi.js?v=22';
+import { renderAbsensi, cleanupAbsensi } from './views/absensi.js?v=23';
 import { renderIzin } from './views/izin.js';
 import { renderKaryawan } from './views/karyawan.js';
 import { renderLembur, cleanupLembur } from './views/lembur.js';
 import { renderPinjaman } from './views/pinjaman.js';
 import { renderPayrollView } from './views/payrollView.js';
 import { renderPesanan } from './views/pesanan.js';
-import { renderLiveReport } from './views/liveReport.js';
+import { renderLiveReport } from './views/liveReport.js?v=23';
 import { renderArusKas, cleanupArusKas } from './views/arusKas.js';
 import { renderSettings } from './views/settings.js';
 

@@ -2,13 +2,129 @@
  * Laporan Tiap Sesi Live — 2 Studio (LGS GRAFIS & NAYLLA ID), 3 Shift @ 6 Jam, Omset Shopee & TikTok
  */
 
-import { getState, formatRupiah, getEmployeeById, currentMonthISO, ensureMonthLoaded } from '../store.js';
+import {
+  getState,
+  formatRupiah,
+  formatLocalTimeHHMM,
+  getEmployeeById,
+  currentMonthISO,
+  ensureMonthLoaded,
+  updateAttendanceRecord
+} from '../store.js';
 import { exportToExcel } from '../export.js';
 
 export function renderLiveReport(container, ctx) {
   let monthFilter = currentMonthISO();
   let studioFilter = 'ALL'; // ALL | LGS GRAFIS | NAYLLA ID
   let shiftFilter = 'ALL'; // ALL | 1 | 2 | 3
+  const isReadOnly = Boolean(ctx.activeUser?.isReadOnly);
+
+  function openEditLiveModal(attRec) {
+    if (isReadOnly || !attRec) return;
+    const emp = getEmployeeById(attRec.employeeId);
+    const empName = emp ? emp.name : attRec.employeeId;
+    const initShopee = Number(attRec.liveRevenue?.shopee) || 0;
+    const initTiktok = Number(attRec.liveRevenue?.tiktok) || 0;
+    const shifts = getState().settings?.live?.shifts || [
+      { id: 1, name: 'Shift 1', start: '06:00', end: '12:00' },
+      { id: 2, name: 'Shift 2', start: '12:00', end: '18:00' },
+      { id: 3, name: 'Shift 3', start: '18:00', end: '24:00' }
+    ];
+
+    ctx.openModal({
+      title: `✏️ Koreksi Hasil Live — ${empName}`,
+      bodyHtml: `
+        <div class="alert alert-info" style="margin-bottom:12px;font-size:12px;">
+          <span>🛠️</span>
+          <div>Koreksi nominal omset Shopee/TikTok, Studio, atau Shift untuk tanggal <strong>${attRec.date}</strong>. Perubahan otomatis tersinkron ke <strong>Monitoring Absensi</strong>.</div>
+        </div>
+        <div class="stack" style="gap:10px;">
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="lrEditStudio">Studio</label>
+              <select id="lrEditStudio" class="form-control">
+                <option value="LGS GRAFIS" ${attRec.division === 'LGS GRAFIS' ? 'selected' : ''}>LGS GRAFIS</option>
+                <option value="NAYLLA ID" ${attRec.division === 'NAYLLA ID' ? 'selected' : ''}>NAYLLA ID</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="lrEditShift">Shift Live</label>
+              <select id="lrEditShift" class="form-control">
+                ${shifts
+                  .map(
+                    (s) =>
+                      `<option value="${s.id}" ${Number(attRec.shiftId || 1) === Number(s.id) ? 'selected' : ''}>${s.name} (${s.start} – ${s.end})</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="lrEditShopee">🟠 Omset Shopee (Rp)</label>
+              <input type="number" inputmode="numeric" id="lrEditShopee" class="form-control" min="0" step="1000" value="${initShopee}" />
+              <div id="lrEditShopeeRp" class="form-hint">${formatRupiah(initShopee)}</div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="lrEditTiktok">⚫ Omset TikTok (Rp)</label>
+              <input type="number" inputmode="numeric" id="lrEditTiktok" class="form-control" min="0" step="1000" value="${initTiktok}" />
+              <div id="lrEditTiktokRp" class="form-hint">${formatRupiah(initTiktok)}</div>
+            </div>
+          </div>
+          <div class="omset-total-bar">
+            <span>Total Omset Sesi</span>
+            <strong id="lrEditTotalRp">${formatRupiah(initShopee + initTiktok)}</strong>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="lrEditNote">Catatan / Alasan Koreksi</label>
+            <textarea id="lrEditNote" class="form-control" rows="2">${String(attRec.note || '').replace(/</g, '&lt;')}</textarea>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" id="btnLrCancelEdit" class="btn btn-secondary btn-sm">Batal</button>
+        <button type="button" id="btnLrSaveEdit" class="btn btn-primary btn-sm">💾 Simpan Koreksi</button>
+      `,
+      onMount: (card) => {
+        const shEl = card.querySelector('#lrEditShopee');
+        const ttEl = card.querySelector('#lrEditTiktok');
+        const shRp = card.querySelector('#lrEditShopeeRp');
+        const ttRp = card.querySelector('#lrEditTiktokRp');
+        const totRp = card.querySelector('#lrEditTotalRp');
+        const syncPrev = () => {
+          const sh = Math.max(0, Number(shEl?.value) || 0);
+          const tt = Math.max(0, Number(ttEl?.value) || 0);
+          if (shRp) shRp.textContent = formatRupiah(sh);
+          if (ttRp) ttRp.textContent = formatRupiah(tt);
+          if (totRp) totRp.textContent = formatRupiah(sh + tt);
+        };
+        shEl?.addEventListener('input', syncPrev);
+        ttEl?.addEventListener('input', syncPrev);
+        card.querySelector('#btnLrCancelEdit')?.addEventListener('click', () => ctx.closeModal());
+        card.querySelector('#btnLrSaveEdit')?.addEventListener('click', async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          btn.textContent = '⏳ Menyimpan...';
+          try {
+            await updateAttendanceRecord(attRec.id, {
+              division: card.querySelector('#lrEditStudio')?.value || attRec.division,
+              shiftId: Number(card.querySelector('#lrEditShift')?.value || attRec.shiftId || 1),
+              shopeeRevenue: Math.max(0, Math.round(Number(shEl?.value) || 0)),
+              tiktokRevenue: Math.max(0, Math.round(Number(ttEl?.value) || 0)),
+              note: card.querySelector('#lrEditNote')?.value || ''
+            });
+            ctx.closeModal();
+            ctx.toast(`Hasil Live ${empName} (${attRec.date}) berhasil dikoreksi.`, 'success');
+            draw();
+          } catch (err) {
+            ctx.toast(err.message || 'Gagal menyimpan koreksi.', 'error');
+            btn.disabled = false;
+            btn.textContent = '💾 Simpan Koreksi';
+          }
+        });
+      }
+    });
+  }
 
   function draw() {
     const state = getState();
@@ -115,12 +231,13 @@ export function renderLiveReport(container, ctx) {
                   <th class="num">Omset TikTok</th>
                   <th class="num">Total Sesi</th>
                   <th>Catatan</th>
+                  ${!isReadOnly ? '<th>Aksi</th>' : ''}
                 </tr>
               </thead>
               <tbody>
                 ${
                   sessions.length === 0
-                    ? `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada laporan sesi live pada filter ini.</td></tr>`
+                    ? `<tr><td colspan="${!isReadOnly ? 10 : 9}" style="text-align:center;padding:24px;color:var(--text-muted);">Belum ada laporan sesi live pada filter ini.</td></tr>`
                     : sessions
                         .map((a) => {
                           const emp = getEmployeeById(a.employeeId);
@@ -135,11 +252,20 @@ export function renderLiveReport(container, ctx) {
                           ${a.isOvertime ? '<br/><span class="badge badge-amber" style="margin-top:2px;">⏱ Lembur</span>' : ''}
                         </td>
                         <td><strong>${emp ? emp.name : a.employeeId}</strong></td>
-                        <td>${a.checkInTime ? a.checkInTime.slice(11, 16) : '-'} – ${a.checkOutTime ? a.checkOutTime.slice(11, 16) : 'Aktif'}</td>
+                        <td>${formatLocalTimeHHMM(a.checkInTime)} – ${a.checkOutTime ? formatLocalTimeHHMM(a.checkOutTime) : 'Aktif'}</td>
                         <td class="num" style="color:#ea580c;">${formatRupiah(sh)}</td>
                         <td class="num">${formatRupiah(tt)}</td>
                         <td class="num" style="color:var(--primary);">${formatRupiah(sh + tt)}</td>
                         <td style="font-size:12px;color:#475569;">${a.note || '-'}</td>
+                        ${
+                          !isReadOnly
+                            ? `<td>${
+                                !a.isOvertime
+                                  ? `<button class="btn btn-warning btn-xs btn-edit-live-att" data-att-id="${a.id}" title="Koreksi hasil live">✏️ Edit</button>`
+                                  : '<span style="font-size:11px;color:var(--text-muted);">Lembur</span>'
+                              }</td>`
+                            : ''
+                        }
                       </tr>
                     `;
                         })
@@ -168,6 +294,14 @@ export function renderLiveReport(container, ctx) {
     container.querySelector('#lrShift')?.addEventListener('change', (e) => {
       shiftFilter = e.target.value;
       draw();
+    });
+
+    container.querySelectorAll('.btn-edit-live-att').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const attId = btn.getAttribute('data-att-id');
+        const rec = getState().attendance.find((item) => item.id === attId);
+        if (rec) openEditLiveModal(rec);
+      });
     });
 
     container.querySelector('#btnExportLive')?.addEventListener('click', () => {

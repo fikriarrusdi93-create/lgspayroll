@@ -17,6 +17,7 @@ import {
   runAutoCheckoutEngine,
   createAttendanceCheckIn,
   completeAttendanceCheckOut,
+  updateAttendanceRecord,
   deleteAttendanceRecord
 } from '../store.js';
 import {
@@ -50,6 +51,45 @@ export function cleanupAbsensi() {
   }
 }
 
+function shiftDateISO(dateISO, deltaDays) {
+  const [y, m, d] = String(dateISO || todayISO(0)).split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function formatDateIndo(dateISO) {
+  if (!dateISO) return '-';
+  const [y, m, d] = String(dateISO).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (Number.isNaN(dt.getTime())) return dateISO;
+  return dt.toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function buildLocalIsoFromDateAndTime(dateISO, hhmm, referenceIso = null) {
+  if (!dateISO || !hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return null;
+  const [y, m, d] = String(dateISO).split('-').map(Number);
+  const [hh, mm] = String(hhmm).split(':').map(Number);
+  const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
+  if (Number.isNaN(dt.getTime())) return null;
+  if (referenceIso) {
+    const refDt = new Date(referenceIso);
+    if (!Number.isNaN(refDt.getTime()) && dt.getTime() < refDt.getTime()) {
+      // Shift 3 melewati tengah malam (misal masuk 18:00, pulang 00:30 hari berikutnya)
+      dt.setDate(dt.getDate() + 1);
+    }
+  }
+  return dt.toISOString();
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function renderAbsensi(container, ctx) {
   cleanupAbsensi();
   const state = getState();
@@ -60,33 +100,361 @@ export function renderAbsensi(container, ctx) {
 
   // KHUSUS AKUN OWNER/ADMIN: Hanya Monitoring & Verifikasi Rekap Absensi Karyawan (tanpa form absen/kamera/GPS)
   if (isAdmin) {
-    let filterEmp = 'ALL';
+    let filterMode = 'DATE'; // 'DATE' | 'MONTH'
+    let filterDate = today;
     let filterMonth = today.slice(0, 7);
+    let filterEmp = 'ALL';
+
+    function openEditAttendanceModal(rec) {
+      if (isReadOnly || !rec) return;
+      const st = getState();
+      const empRec = getEmployeeById(rec.employeeId);
+      const empName = empRec ? empRec.name : rec.employeeId;
+      const initialDivision = rec.division || empRec?.division || 'PERCETAKAN';
+      const initialIsLive =
+        rec.mode === 'LIVE' || initialDivision === 'LGS GRAFIS' || initialDivision === 'NAYLLA ID';
+      const initialInHHMM = rec.checkInTime ? formatLocalTimeHHMM(rec.checkInTime) : '07:00';
+      const initialOutHHMM = rec.checkOutTime ? formatLocalTimeHHMM(rec.checkOutTime) : '';
+      const initialShopee = Number(rec.liveRevenue?.shopee) || 0;
+      const initialTiktok = Number(rec.liveRevenue?.tiktok) || 0;
+      const shifts = st.settings?.live?.shifts || [
+        { id: 1, name: 'Shift 1', start: '06:00', end: '12:00', hours: 6 },
+        { id: 2, name: 'Shift 2', start: '12:00', end: '18:00', hours: 6 },
+        { id: 3, name: 'Shift 3', start: '18:00', end: '24:00', hours: 6 }
+      ];
+
+      ctx.openModal({
+        title: `✏️ Koreksi Absensi — ${empName}`,
+        bodyHtml: `
+          <div class="alert alert-info" style="margin-bottom:12px;font-size:12px;">
+            <span>🛠️</span>
+            <div>
+              <strong>Intervensi Admin:</strong> Koreksi data absensi, jam masuk/pulang, status kehadiran, atau nominal <strong>Omset Hasil Live</strong> jika karyawan salah input. Perubahan otomatis tersinkron ke <strong>Laporan Sesi Live</strong> &amp; <strong>Payroll</strong>.
+            </div>
+          </div>
+
+          <form id="formEditAttendance" class="stack" style="gap:10px;">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label" for="editAttDate">Tanggal Absensi *</label>
+                <input type="date" id="editAttDate" class="form-control" value="${escapeHtml(rec.date)}" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editAttDivision">Divisi / Studio *</label>
+                <select id="editAttDivision" class="form-control">
+                  <option value="PERCETAKAN" ${initialDivision === 'PERCETAKAN' ? 'selected' : ''}>Percetakan</option>
+                  <option value="LGS GRAFIS" ${initialDivision === 'LGS GRAFIS' ? 'selected' : ''}>Live — Studio LGS GRAFIS</option>
+                  <option value="NAYLLA ID" ${initialDivision === 'NAYLLA ID' ? 'selected' : ''}>Live — Studio NAYLLA ID</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label" for="editAttIn">Jam Masuk *</label>
+                <input type="time" id="editAttIn" class="form-control" value="${initialInHHMM !== '-' ? initialInHHMM : '07:00'}" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editAttOut">Jam Pulang</label>
+                <input type="time" id="editAttOut" class="form-control" value="${initialOutHHMM !== '-' ? initialOutHHMM : ''}" ${rec.status === 'SEDANG_BEKERJA' ? 'disabled' : ''} />
+                <div class="form-hint" id="editOutHint">${rec.status === 'SEDANG_BEKERJA' ? 'Kosong karena status Sedang Bekerja' : 'Kosongkan jika belum pulang'}</div>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label" for="editAttStatus">Status Kehadiran *</label>
+                <select id="editAttStatus" class="form-control">
+                  <option value="HADIR" ${rec.status === 'HADIR' ? 'selected' : ''}>✅ Hadir (1 Hari Penuh)</option>
+                  <option value="SETENGAH_HARI" ${rec.status === 'SETENGAH_HARI' ? 'selected' : ''}>⚠️ ½ Hari (Setengah Hari)</option>
+                  <option value="SEDANG_BEKERJA" ${rec.status === 'SEDANG_BEKERJA' ? 'selected' : ''}>🕒 Sedang Bekerja (Belum Pulang)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="editAttWeight">Bobot Hari (Payroll) *</label>
+                <select id="editAttWeight" class="form-control">
+                  <option value="1" ${Number(rec.dayWeight) === 1 ? 'selected' : ''}>1.0 Hari (Penuh)</option>
+                  <option value="0.5" ${Number(rec.dayWeight) === 0.5 ? 'selected' : ''}>0.5 Hari (Setengah Hari)</option>
+                  <option value="0" ${Number(rec.dayWeight) === 0 ? 'selected' : ''}>0.0 Hari (Tidak Dihitung)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="editLiveSection" class="omset-panel ${initialIsLive ? '' : 'hidden'}" style="padding:12px;">
+              <div class="row-between" style="margin-bottom:8px;gap:8px;">
+                <strong style="font-size:13px;">🎥 Koreksi Data &amp; Hasil Live (Shopee &amp; TikTok)</strong>
+                ${
+                  rec.checkOutPhoto
+                    ? `<button type="button" id="btnEditPreviewDash" class="btn btn-secondary btn-xs">📊 Lihat Foto Dashboard</button>`
+                    : ''
+                }
+              </div>
+
+              <div class="form-group" style="margin-bottom:10px;">
+                <label class="form-label" for="editAttShift">Sesi Shift Live</label>
+                <select id="editAttShift" class="form-control">
+                  ${shifts
+                    .map(
+                      (s) =>
+                        `<option value="${s.id}" ${Number(rec.shiftId || 1) === Number(s.id) ? 'selected' : ''}>${s.name} (${s.start} – ${s.end})</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label" for="editAttShopee">🟠 Omset Shopee (Rp)</label>
+                  <input type="number" inputmode="numeric" id="editAttShopee" class="form-control" min="0" step="1000" value="${initialShopee}" />
+                  <div id="editShopeeRp" class="form-hint">${formatRupiah(initialShopee)}</div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="editAttTiktok">⚫ Omset TikTok (Rp)</label>
+                  <input type="number" inputmode="numeric" id="editAttTiktok" class="form-control" min="0" step="1000" value="${initialTiktok}" />
+                  <div id="editTiktokRp" class="form-hint">${formatRupiah(initialTiktok)}</div>
+                </div>
+              </div>
+
+              <div class="omset-total-bar" style="margin-top:8px;">
+                <span>Total Omset Sesi Live</span>
+                <strong id="editLiveTotalRp">${formatRupiah(initialShopee + initialTiktok)}</strong>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="editAttNote">Catatan / Keterangan Koreksi Admin</label>
+              <textarea id="editAttNote" class="form-control" rows="2" placeholder="Misal: Koreksi Admin — perbaikan nominal omset Shopee / lupa absen pulang...">${escapeHtml(rec.note || '')}</textarea>
+            </div>
+          </form>
+        `,
+        footerHtml: `
+          <button type="button" id="btnCancelEditAtt" class="btn btn-secondary btn-sm">Batal</button>
+          <button type="button" id="btnSaveEditAtt" class="btn btn-primary btn-sm">💾 Simpan Koreksi</button>
+        `,
+        onMount: (card) => {
+          const divEl = card.querySelector('#editAttDivision');
+          const statusEl = card.querySelector('#editAttStatus');
+          const weightEl = card.querySelector('#editAttWeight');
+          const outEl = card.querySelector('#editAttOut');
+          const outHintEl = card.querySelector('#editOutHint');
+          const liveSec = card.querySelector('#editLiveSection');
+          const shopeeEl = card.querySelector('#editAttShopee');
+          const tiktokEl = card.querySelector('#editAttTiktok');
+          const shopeeRpEl = card.querySelector('#editShopeeRp');
+          const tiktokRpEl = card.querySelector('#editTiktokRp');
+          const totalRpEl = card.querySelector('#editLiveTotalRp');
+
+          const syncLivePreview = () => {
+            const sh = Math.max(0, Number(shopeeEl?.value) || 0);
+            const tt = Math.max(0, Number(tiktokEl?.value) || 0);
+            if (shopeeRpEl) shopeeRpEl.textContent = formatRupiah(sh);
+            if (tiktokRpEl) tiktokRpEl.textContent = formatRupiah(tt);
+            if (totalRpEl) totalRpEl.textContent = formatRupiah(sh + tt);
+          };
+
+          divEl?.addEventListener('change', () => {
+            const isLive = divEl.value === 'LGS GRAFIS' || divEl.value === 'NAYLLA ID';
+            liveSec?.classList.toggle('hidden', !isLive);
+          });
+
+          statusEl?.addEventListener('change', () => {
+            const val = statusEl.value;
+            if (val === 'SEDANG_BEKERJA') {
+              if (outEl) {
+                outEl.value = '';
+                outEl.disabled = true;
+              }
+              if (outHintEl) outHintEl.textContent = 'Kosong karena status Sedang Bekerja';
+              if (weightEl) weightEl.value = '1';
+            } else {
+              if (outEl) {
+                outEl.disabled = false;
+                if (!outEl.value) {
+                  outEl.value = divEl?.value === 'PERCETAKAN' ? '17:00' : formatLocalTimeHHMM(new Date().toISOString());
+                }
+              }
+              if (outHintEl) outHintEl.textContent = 'Isi jam pulang aktual';
+              if (weightEl) weightEl.value = val === 'SETENGAH_HARI' ? '0.5' : '1';
+            }
+          });
+
+          shopeeEl?.addEventListener('input', syncLivePreview);
+          tiktokEl?.addEventListener('input', syncLivePreview);
+
+          card.querySelector('#btnEditPreviewDash')?.addEventListener('click', async () => {
+            if (!rec.checkOutPhoto) return;
+            try {
+              const url = await resolvePhotoUrl(rec.checkOutPhoto);
+              if (!url) throw new Error('Foto tidak ditemukan.');
+              window.open(url, '_blank', 'noopener');
+            } catch (err) {
+              ctx.toast(err.message || 'Gagal membuka foto dashboard.', 'error');
+            }
+          });
+
+          card.querySelector('#btnCancelEditAtt')?.addEventListener('click', () => ctx.closeModal());
+
+          card.querySelector('#btnSaveEditAtt')?.addEventListener('click', async (ev) => {
+            const saveBtn = ev.currentTarget;
+            const dateVal = card.querySelector('#editAttDate')?.value;
+            const divisionVal = divEl?.value || 'PERCETAKAN';
+            const isLive = divisionVal === 'LGS GRAFIS' || divisionVal === 'NAYLLA ID';
+            const shiftVal = isLive ? Number(card.querySelector('#editAttShift')?.value || 1) : null;
+            const inVal = card.querySelector('#editAttIn')?.value;
+            const outVal = outEl?.value;
+            const statusVal = statusEl?.value || 'HADIR';
+            const weightVal = Number(weightEl?.value ?? 1);
+            const shopeeVal = isLive ? Math.max(0, Math.round(Number(shopeeEl?.value) || 0)) : 0;
+            const tiktokVal = isLive ? Math.max(0, Math.round(Number(tiktokEl?.value) || 0)) : 0;
+            const noteVal = card.querySelector('#editAttNote')?.value || '';
+
+            if (!dateVal || !inVal) {
+              ctx.toast('Tanggal dan Jam Masuk wajib diisi.', 'error');
+              return;
+            }
+            if (statusVal !== 'SEDANG_BEKERJA' && !outVal) {
+              ctx.toast('Jam Pulang wajib diisi untuk status Hadir / ½ Hari.', 'error');
+              return;
+            }
+
+            const checkInIso = buildLocalIsoFromDateAndTime(dateVal, inVal);
+            const checkOutIso =
+              statusVal === 'SEDANG_BEKERJA'
+                ? null
+                : buildLocalIsoFromDateAndTime(dateVal, outVal, isLive ? checkInIso : null);
+
+            saveBtn.disabled = true;
+            saveBtn.textContent = '⏳ Menyimpan...';
+            try {
+              await updateAttendanceRecord(rec.id, {
+                date: dateVal,
+                division: divisionVal,
+                shiftId: shiftVal,
+                checkInTime: checkInIso,
+                checkOutTime: checkOutIso,
+                status: statusVal,
+                dayWeight: weightVal,
+                autoCheckout: false,
+                shopeeRevenue: shopeeVal,
+                tiktokRevenue: tiktokVal,
+                note: noteVal
+              });
+              ctx.closeModal();
+              ctx.toast(`Koreksi absensi ${empName} (${dateVal}) berhasil disimpan.`, 'success');
+              drawAdminMonitoring();
+            } catch (err) {
+              ctx.toast(err.message || 'Gagal menyimpan koreksi absensi.', 'error');
+              saveBtn.disabled = false;
+              saveBtn.textContent = '💾 Simpan Koreksi';
+            }
+          });
+        }
+      });
+    }
+
+    function openMissingEmployeesModal(targetDate, missingEmps, st) {
+      const leaveOnDate = (empId) =>
+        (st.leaveRequests || []).find(
+          (l) =>
+            l.employeeId === empId &&
+            l.status !== 'REJECTED' &&
+            l.date <= targetDate &&
+            (l.endDate || l.date) >= targetDate
+        );
+
+      ctx.openModal({
+        title: `📋 Karyawan Belum Absen — ${formatDateIndo(targetDate)}`,
+        bodyHtml:
+          missingEmps.length === 0
+            ? `<div class="alert alert-success"><span>✅</span><div>Semua karyawan aktif sudah melakukan absensi pada tanggal <strong>${targetDate}</strong>.</div></div>`
+            : `
+              <div class="alert alert-warn" style="margin-bottom:10px;font-size:12px;">
+                <span>ℹ️</span>
+                <div>Total <strong>${missingEmps.length} karyawan aktif</strong> belum tercatat absen pada <strong>${targetDate}</strong>.</div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nama Karyawan</th>
+                      <th>Divisi</th>
+                      <th>Status Izin</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${missingEmps
+                      .map((e) => {
+                        const lv = leaveOnDate(e.id);
+                        const lvBadge = lv
+                          ? `<span class="badge ${lv.status === 'APPROVED' ? 'badge-blue' : 'badge-amber'}">${lv.leaveType} (${lv.status})</span>`
+                          : '<span class="badge badge-red">Tanpa Keterangan</span>';
+                        return `
+                          <tr>
+                            <td><strong>${escapeHtml(e.name)}</strong></td>
+                            <td>${escapeHtml(e.division)}</td>
+                            <td>${lvBadge}</td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            `,
+        footerHtml: `<button type="button" id="btnCloseMissingModal" class="btn btn-secondary btn-sm">Tutup</button>`,
+        onMount: (card) => {
+          card.querySelector('#btnCloseMissingModal')?.addEventListener('click', () => ctx.closeModal());
+        }
+      });
+    }
 
     function drawAdminMonitoring() {
       const st = getState();
       const filteredRows = [...st.attendance]
-        .filter((a) => (!filterMonth ? true : (a.date || '').startsWith(filterMonth)))
+        .filter((a) => {
+          if (filterMode === 'DATE') {
+            return !filterDate ? true : a.date === filterDate;
+          }
+          return !filterMonth ? true : (a.date || '').startsWith(filterMonth);
+        })
         .filter((a) => (filterEmp === 'ALL' ? true : a.employeeId === filterEmp))
         .sort((a, b) => (b.checkInTime || '').localeCompare(a.checkInTime || ''));
 
-      const todayRows = st.attendance.filter((a) => a.date === today);
-      const activeWorking = todayRows.filter((a) => !a.checkOutTime).length;
+      const activeNonAdmins = st.employees.filter((e) => e.role !== 'ADMIN' && e.active !== false);
+      const activeDateRows = st.attendance.filter((a) => a.date === (filterMode === 'DATE' ? filterDate : today));
+      const activeWorking = activeDateRows.filter((a) => !a.checkOutTime).length;
+      const presentEmpIdsOnDate = new Set(activeDateRows.map((a) => a.employeeId));
+      const missingEmpsOnDate = activeNonAdmins.filter((e) => !presentEmpIdsOnDate.has(e.id));
       const halfDays = filteredRows.filter((a) => a.status === 'SETENGAH_HARI' || a.dayWeight === 0.5).length;
 
       container.innerHTML = `
         <div class="stack">
           <div class="grid grid-4">
             <div class="card">
-              <div class="kpi-label">Absen Hari Ini (${today})</div>
-              <div class="kpi-value">${todayRows.length}</div>
+              <div class="kpi-label">${filterMode === 'DATE' ? `Absen (${formatDateIndo(filterDate)})` : `Absen Hari Ini (${today})`}</div>
+              <div class="kpi-value">${activeDateRows.length}</div>
               <div class="kpi-hint">Sedang bekerja: <strong>${activeWorking}</strong></div>
             </div>
-            <div class="card">
-              <div class="kpi-label">Total Catatan Periode Ini</div>
-              <div class="kpi-value">${filteredRows.length}</div>
-              <div class="kpi-hint">Bulan ${filterMonth || 'Semua'}</div>
-            </div>
+            ${
+              filterMode === 'DATE'
+                ? `
+              <div class="card">
+                <div class="kpi-label">Belum Absen (${filterDate})</div>
+                <div class="kpi-value" style="color:${missingEmpsOnDate.length > 0 ? 'var(--warning, #d97706)' : 'var(--success)'};">${missingEmpsOnDate.length}</div>
+                <div class="kpi-hint">
+                  Dari ${activeNonAdmins.length} karyawan aktif •
+                  <button type="button" id="btnShowMissingEmp" class="btn btn-secondary btn-xs" style="padding:2px 7px;margin-left:4px;">Lihat Daftar</button>
+                </div>
+              </div>
+            `
+                : `
+              <div class="card">
+                <div class="kpi-label">Total Catatan Periode Ini</div>
+                <div class="kpi-value">${filteredRows.length}</div>
+                <div class="kpi-hint">Bulan ${filterMonth || 'Semua'}</div>
+              </div>
+            `
+            }
             <div class="card">
               <div class="kpi-label">Hadir Penuh</div>
               <div class="kpi-value" style="color:var(--success);">${filteredRows.filter((a) => a.status === 'HADIR').length}</div>
@@ -103,10 +471,25 @@ export function renderAbsensi(container, ctx) {
             <div class="card-header">
               <div>
                 <div class="card-title">📋 Monitoring &amp; Verifikasi Absensi Karyawan</div>
-                <div class="card-sub">Akun Owner khusus memantau foto selfie watermark, koordinat Maps, dan omset Live karyawan</div>
+                <div class="card-sub">Kontrol absen per tanggal/bulanan, cek foto selfie watermark, lokasi Maps, dan koreksi hasil Live</div>
               </div>
-              <div class="row">
-                <input type="month" id="monMonth" class="form-control" style="width:auto;" value="${filterMonth}" />
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                <select id="monFilterMode" class="form-control" style="width:auto;" aria-label="Mode Filter Absensi">
+                  <option value="DATE" ${filterMode === 'DATE' ? 'selected' : ''}>📅 Cek Per Tanggal</option>
+                  <option value="MONTH" ${filterMode === 'MONTH' ? 'selected' : ''}>🗓️ Rekap Per Bulan</option>
+                </select>
+                ${
+                  filterMode === 'DATE'
+                    ? `
+                  <div class="row" style="gap:4px;">
+                    <button type="button" id="btnPrevDate" class="btn btn-secondary btn-sm" title="Tanggal Sebelumnya">◀</button>
+                    <input type="date" id="monDate" class="form-control" style="width:auto;" value="${filterDate}" />
+                    <button type="button" id="btnNextDate" class="btn btn-secondary btn-sm" title="Tanggal Berikutnya">▶</button>
+                    <button type="button" id="btnTodayDate" class="btn btn-secondary btn-sm" ${filterDate === today ? 'disabled' : ''}>Hari Ini</button>
+                  </div>
+                `
+                    : `<input type="month" id="monMonth" class="form-control" style="width:auto;" value="${filterMonth}" />`
+                }
                 <select id="monEmp" class="form-control" style="width:auto;">
                   <option value="ALL">Semua Karyawan</option>
                   ${st.employees
@@ -138,16 +521,23 @@ export function renderAbsensi(container, ctx) {
                 <tbody>
                   ${
                     filteredRows.length === 0
-                      ? `<tr><td colspan="${!isReadOnly ? 10 : 9}" style="text-align:center;padding:28px;color:var(--text-muted);">Belum ada data absensi karyawan pada filter ini.</td></tr>`
+                      ? `<tr><td colspan="${!isReadOnly ? 10 : 9}" style="text-align:center;padding:28px;color:var(--text-muted);">
+                          Belum ada data absensi karyawan pada ${filterMode === 'DATE' ? `tanggal <strong>${filterDate}</strong>` : `bulan <strong>${filterMonth}</strong>`}.
+                          ${
+                            filterMode === 'DATE'
+                              ? `<div style="margin-top:10px;"><button type="button" id="btnSwitchToMonth" class="btn btn-secondary btn-xs">🗓️ Tampilkan Rekap 1 Bulan</button></div>`
+                              : ''
+                          }
+                        </td></tr>`
                       : filteredRows
                           .map((a) => {
                             const e = getEmployeeById(a.employeeId);
                             const badge =
                               a.status === 'SETENGAH_HARI'
-                                ? '<span class="badge badge-red">½ Hari (Auto)</span>'
+                                ? `<span class="badge badge-red">½ Hari${a.autoCheckout ? ' (Auto)' : ''}</span>`
                                 : a.status === 'SEDANG_BEKERJA'
                                 ? '<span class="badge badge-blue">Sedang Bekerja</span>'
-                                : '<span class="badge badge-green">1 Hari Penuh</span>';
+                                : `<span class="badge badge-green">${Number(a.dayWeight) === 1 ? '1 Hari Penuh' : `${a.dayWeight} Hari`}</span>`;
                             const renderTrustPill = (loc) => {
                               if (!loc) return '';
                               if (loc.mockSuspected) {
@@ -176,14 +566,14 @@ export function renderAbsensi(container, ctx) {
                                    </div>`
                                 : '<span style="color:var(--text-muted);font-size:11.5px;">-</span>';
                             const omsetHtml = a.liveRevenue
-                              ? `<div style="font-size:11.5px;">Shopee: <strong>${formatRupiah(a.liveRevenue.shopee)}</strong><br/>TikTok: <strong>${formatRupiah(a.liveRevenue.tiktok)}</strong></div>`
-                              : `<span style="font-size:11.5px;color:var(--text-muted);">${a.note || '-'}</span>`;
+                              ? `<div style="font-size:11.5px;">Shopee: <strong>${formatRupiah(a.liveRevenue.shopee)}</strong><br/>TikTok: <strong>${formatRupiah(a.liveRevenue.tiktok)}</strong>${a.note ? `<div style="color:var(--text-muted);margin-top:2px;">${escapeHtml(a.note)}</div>` : ''}</div>`
+                              : `<span style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(a.note || '-')}</span>`;
 
                             return `
                               <tr>
                                 <td>${a.date}</td>
-                                <td><strong>${e ? e.name : a.employeeId}</strong></td>
-                                <td>${a.division}${a.shiftId ? `<br/><span class="badge badge-purple">Shift ${a.shiftId}</span>` : ''}</td>
+                                <td><strong>${escapeHtml(e ? e.name : a.employeeId)}</strong></td>
+                                <td>${escapeHtml(a.division)}${a.shiftId ? `<br/><span class="badge badge-purple">Shift ${a.shiftId}</span>` : ''}</td>
                                 <td>${formatLocalTimeHHMM(a.checkInTime)}</td>
                                 <td>${formatLocalTimeHHMM(a.checkOutTime)}</td>
                                 <td>${badge}</td>
@@ -193,7 +583,10 @@ export function renderAbsensi(container, ctx) {
                                 ${
                                   !isReadOnly
                                     ? `<td>
-                                         <button class="btn btn-danger btn-xs btn-delete-att" data-att-id="${a.id}" title="Hapus data absensi ini">🗑️ Hapus</button>
+                                         <div class="row" style="gap:5px;flex-wrap:nowrap;">
+                                           <button class="btn btn-warning btn-xs btn-edit-att" data-att-id="${a.id}" title="Koreksi / Edit data absensi ini">✏️ Edit</button>
+                                           <button class="btn btn-danger btn-xs btn-delete-att" data-att-id="${a.id}" title="Hapus data absensi ini">🗑️ Hapus</button>
+                                         </div>
                                        </td>`
                                     : ''
                                 }
@@ -209,18 +602,83 @@ export function renderAbsensi(container, ctx) {
         </div>
       `;
 
-      container.querySelector('#monMonth')?.addEventListener('change', async (e) => {
-        filterMonth = e.target.value;
+      const loadMonthIfNeeded = async (monthStr) => {
+        if (!monthStr) return;
         try {
-          if (filterMonth) await ensureMonthLoaded(filterMonth);
+          await ensureMonthLoaded(monthStr);
         } catch (err) {
           ctx.toast(err.message || 'Gagal memuat data bulan tersebut.', 'error');
         }
+      };
+
+      container.querySelector('#monFilterMode')?.addEventListener('change', async (e) => {
+        filterMode = e.target.value;
+        if (filterMode === 'DATE') {
+          await loadMonthIfNeeded(filterDate.slice(0, 7));
+        } else {
+          filterMonth = filterDate ? filterDate.slice(0, 7) : filterMonth;
+          await loadMonthIfNeeded(filterMonth);
+        }
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#monDate')?.addEventListener('change', async (e) => {
+        if (!e.target.value) return;
+        filterDate = e.target.value;
+        filterMonth = filterDate.slice(0, 7);
+        await loadMonthIfNeeded(filterMonth);
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#btnPrevDate')?.addEventListener('click', async () => {
+        filterDate = shiftDateISO(filterDate, -1);
+        filterMonth = filterDate.slice(0, 7);
+        await loadMonthIfNeeded(filterMonth);
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#btnNextDate')?.addEventListener('click', async () => {
+        filterDate = shiftDateISO(filterDate, 1);
+        filterMonth = filterDate.slice(0, 7);
+        await loadMonthIfNeeded(filterMonth);
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#btnTodayDate')?.addEventListener('click', async () => {
+        filterDate = today;
+        filterMonth = today.slice(0, 7);
+        await loadMonthIfNeeded(filterMonth);
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#btnSwitchToMonth')?.addEventListener('click', async () => {
+        filterMode = 'MONTH';
+        filterMonth = filterDate ? filterDate.slice(0, 7) : today.slice(0, 7);
+        await loadMonthIfNeeded(filterMonth);
+        drawAdminMonitoring();
+      });
+
+      container.querySelector('#btnShowMissingEmp')?.addEventListener('click', () => {
+        openMissingEmployeesModal(filterDate, missingEmpsOnDate, st);
+      });
+
+      container.querySelector('#monMonth')?.addEventListener('change', async (e) => {
+        filterMonth = e.target.value;
+        await loadMonthIfNeeded(filterMonth);
         drawAdminMonitoring();
       });
       container.querySelector('#monEmp')?.addEventListener('change', (e) => {
         filterEmp = e.target.value;
         drawAdminMonitoring();
+      });
+
+      container.querySelectorAll('.btn-edit-att').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (isReadOnly) return;
+          const attId = btn.getAttribute('data-att-id');
+          const rec = getState().attendance.find((item) => item.id === attId);
+          if (rec) openEditAttendanceModal(rec);
+        });
       });
 
       container.querySelectorAll('.btn-view-photo').forEach((btn) => {
@@ -321,10 +779,11 @@ export function renderAbsensi(container, ctx) {
       });
 
       container.querySelector('#btnExportAbsen')?.addEventListener('click', () => {
+        const exportLabel = filterMode === 'DATE' ? filterDate : filterMonth || today;
         exportToExcel({
-          filename: `Rekap_Absensi_LGS_GRAFIS_${filterMonth || today}`,
+          filename: `Rekap_Absensi_LGS_GRAFIS_${exportLabel}`,
           sheetName: 'Absensi',
-          title: 'REKAP ABSENSI KARYAWAN — LGS GRAFIS',
+          title: `REKAP ABSENSI KARYAWAN — LGS GRAFIS (${exportLabel})`,
           headers: ['Tanggal', 'Nama', 'Mode', 'Divisi', 'Shift', 'Jam Masuk', 'Jam Pulang', 'Bobot Hari', 'Status', 'Alamat Masuk', 'Omset Shopee', 'Omset TikTok', 'Keterangan'],
           rows: filteredRows.map((a) => {
             const e = getEmployeeById(a.employeeId);

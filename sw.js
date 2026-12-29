@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lgs-payroll-v22';
+const CACHE_NAME = 'lgs-payroll-v23';
 const ASSETS = [
   './',
   './index.html',

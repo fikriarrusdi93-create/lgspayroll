@@ -1009,6 +1009,76 @@ export async function deleteAttendanceRecord(id) {
   saveState();
 }
 
+export async function updateAttendanceRecord(id, payload) {
+  assertWritable();
+  if (!id) throw new Error('ID data absensi tidak ditemukan.');
+  const existing = state.attendance.find((a) => a.id === id);
+  if (!existing) throw new Error('Data absensi tidak ditemukan.');
+
+  const division = payload.division || existing.division || 'PERCETAKAN';
+  const isLiveDiv = division === 'LGS GRAFIS' || division === 'NAYLLA ID';
+  const effectiveMode = isLiveDiv ? 'LIVE' : 'PERCETAKAN';
+  const effectiveShiftId = isLiveDiv ? (Number(payload.shiftId) || existing.shiftId || 1) : null;
+  const status = payload.status || existing.status || 'HADIR';
+  const allowedWeights = [0, 0.5, 1];
+  const parsedWeight = Number(payload.dayWeight);
+  const dayWeight = allowedWeights.includes(parsedWeight)
+    ? parsedWeight
+    : status === 'SETENGAH_HARI'
+    ? 0.5
+    : 1;
+  const checkInTime = payload.checkInTime || existing.checkInTime || new Date().toISOString();
+  const checkOutTime = status === 'SEDANG_BEKERJA' ? null : (payload.checkOutTime ?? existing.checkOutTime ?? null);
+  const autoCheckout = status === 'SETENGAH_HARI' ? Boolean(payload.autoCheckout ?? existing.autoCheckout) : false;
+  const shopeeRevenue = isLiveDiv ? Math.max(0, Math.round(Number(payload.shopeeRevenue) || 0)) : 0;
+  const tiktokRevenue = isLiveDiv ? Math.max(0, Math.round(Number(payload.tiktokRevenue) || 0)) : 0;
+  const date = payload.date || existing.date;
+  const note = String(payload.note ?? existing.note ?? '').trim();
+
+  if (cloudMode) {
+    const sb = getSupabaseClient();
+    const { data, error } = await sb
+      .from('attendance')
+      .update({
+        date,
+        mode: effectiveMode,
+        division,
+        shift_id: effectiveShiftId,
+        check_in_time: checkInTime,
+        check_out_time: checkOutTime,
+        auto_checkout: autoCheckout,
+        day_weight: dayWeight,
+        status,
+        shopee_revenue: shopeeRevenue,
+        tiktok_revenue: tiktokRevenue,
+        note,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', id)
+      .select()
+      .single();
+    if (error) throw error;
+    const mapped = mapAttendanceFromRow(data);
+    const idx = state.attendance.findIndex((a) => a.id === id);
+    if (idx >= 0) state.attendance[idx] = mapped;
+    return mapped;
+  }
+
+  existing.date = date;
+  existing.mode = effectiveMode;
+  existing.division = division;
+  existing.shiftId = effectiveShiftId;
+  existing.checkInTime = checkInTime;
+  existing.checkOutTime = checkOutTime;
+  existing.autoCheckout = autoCheckout;
+  existing.dayWeight = dayWeight;
+  existing.status = status;
+  existing.liveRevenue = isLiveDiv ? { shopee: shopeeRevenue, tiktok: tiktokRevenue } : null;
+  existing.note = note;
+  saveState();
+  return existing;
+}
+
 export async function createOvertimeRecord(payload) {
   assertWritable();
   const nowIso = new Date().toISOString();
